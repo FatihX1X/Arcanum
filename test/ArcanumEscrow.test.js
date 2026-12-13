@@ -124,8 +124,8 @@ describe('ArcanumEscrow', function () {
     await expect(fixture.escrow.getEscrowsFor(fixture.payer.address, 0, 101)).to.be.revertedWith('PAGE_TOO_LARGE');
   });
 
-  it('reverts failed payouts atomically and blocks receiver reentrancy', async function () {
-    const [payer, arbiter] = await ethers.getSigners();
+  async function deployReceiverFixture() {
+    const [payer, arbiter, other] = await ethers.getSigners();
     const Board = await ethers.getContractFactory('ArcanumGigBoard');
     const board = await Board.deploy();
     const Escrow = await ethers.getContractFactory('ArcanumEscrow');
@@ -140,15 +140,75 @@ describe('ArcanumEscrow', function () {
     await receiver.respondAndPropose(await board.getAddress(), 0, amount, arbiter.address, termsHash);
     await board.connect(payer).acceptProposal(0);
     await escrow.connect(payer).fundProposal(0, { value: amount });
+    return { board, escrow, receiver, payer, arbiter, other, amount };
+  }
+
+  it('credits a payout that the recipient rejects, finalizes the escrow, and lets the beneficiary pull it', async function () {
+    const { board, escrow, receiver, payer, arbiter, other, amount } = await deployReceiverFixture();
+    const receiverAddress = await receiver.getAddress();
 
     await receiver.configureReceiver(await escrow.getAddress(), 0, true, false);
-    await expect(escrow.connect(payer).release(0)).to.be.revertedWith('PAYOUT_FAILED');
-    expect((await escrow.getEscrow(0)).status).to.equal(0);
+    await expect(escrow.connect(payer).release(0))
+      .to.emit(escrow, 'PayoutCredited')
+      .withArgs(0, receiverAddress, amount);
+    expect((await escrow.getEscrow(0)).status).to.equal(1);
+    expect((await board.getGig(0)).status).to.equal(2);
+    expect(await escrow.pendingWithdrawals(receiverAddress)).to.equal(amount);
     expect(await ethers.provider.getBalance(await escrow.getAddress())).to.equal(amount);
 
+    await network.provider.request({ method: 'hardhat_impersonateAccount', params: [receiverAddress] });
+    await network.provider.send('hardhat_setBalance', [receiverAddress, '0x3635C9ADC5DEA00000']);
+    const beneficiary = await ethers.getSigner(receiverAddress);
+    await expect(escrow.connect(other).withdraw()).to.be.revertedWith('NO_PENDING_WITHDRAWAL');
+    await expect(escrow.connect(beneficiary).withdrawTo(ethers.ZeroAddress)).to.be.revertedWith('RECIPIENT_REQUIRED');
+    await expect(escrow.connect(beneficiary).withdrawTo(arbiter.address))
+      .to.changeEtherBalance(arbiter, amount);
+    expect(await escrow.pendingWithdrawals(receiverAddress)).to.equal(0);
+    expect(await ethers.provider.getBalance(await escrow.getAddress())).to.equal(0);
+  });
+
+  it('blocks receiver reentrancy during payout', async function () {
+    const { escrow, receiver, payer } = await deployReceiverFixture();
     await receiver.configureReceiver(await escrow.getAddress(), 0, false, true);
     await escrow.connect(payer).release(0);
     expect(await receiver.reentryBlocked()).to.equal(true);
+    expect((await escrow.getEscrow(0)).status).to.equal(1);
+  });
+
+  it('settles a dispute by agreement of both parties without the arbiter', async function () {
+    const fixture = await deployFixture();
+    const { escrow, payer, provider, other, amount } = fixture;
+    await fund(fixture);
+    await escrow.connect(provider).openDispute(0, ethers.id('evidence'), 'ipfs://evidence');
+
+    await expect(escrow.connect(other).agreeSettlement(0, true)).to.be.revertedWith('ESCROW_PARTY_REQUIRED');
+    await escrow.connect(payer).agreeSettlement(0, false);
+    expect((await escrow.getEscrow(0)).status).to.equal(3);
+    await escrow.connect(provider).agreeSettlement(0, true); // disagreement keeps it open
+    expect((await escrow.getEscrow(0)).status).to.equal(3);
+    await expect(escrow.connect(payer).agreeSettlement(0, true))
+      .to.changeEtherBalance(provider, amount);
+    expect((await escrow.getEscrow(0)).status).to.equal(1);
+  });
+
+  it('lets both parties replace an inactive arbiter only after the grace period', async function () {
+    const fixture = await deployFixture();
+    const { escrow, payer, provider, arbiter, other } = fixture;
+    await fund(fixture);
+    await escrow.connect(payer).openDispute(0, ethers.id('evidence'), 'ipfs://evidence');
+
+    await expect(escrow.connect(payer).proposeArbiter(0, other.address)).to.be.revertedWith('ARBITER_GRACE_ACTIVE');
+    await network.provider.send('evm_increaseTime', [14 * 24 * 60 * 60 + 1]);
+    await network.provider.send('evm_mine');
+    await expect(escrow.connect(payer).proposeArbiter(0, payer.address)).to.be.revertedWith('INVALID_ARBITER');
+    await escrow.connect(payer).proposeArbiter(0, other.address);
+    expect((await escrow.getEscrow(0)).arbiter).to.equal(arbiter.address);
+    await expect(escrow.connect(provider).proposeArbiter(0, other.address))
+      .to.emit(escrow, 'ArbiterReplaced')
+      .withArgs(0, arbiter.address, other.address);
+    expect((await escrow.getEscrow(0)).arbiter).to.equal(other.address);
+    await expect(escrow.connect(arbiter).resolveDispute(0, true, ethers.id('r'), 'ipfs://r')).to.be.revertedWith('ARBITER_REQUIRED');
+    await escrow.connect(other).resolveDispute(0, true, ethers.id('r'), 'ipfs://r');
     expect((await escrow.getEscrow(0)).status).to.equal(1);
   });
 });

@@ -820,9 +820,15 @@ function assertGroupContext(actual: GroupCryptoContext, expected: GroupCryptoCon
   if (actual.epoch !== expected.epoch) throw new Error('GROUP_EPOCH_MISMATCH');
 }
 
-export function createRandomGroupId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}` as `0x${string}`;
+/**
+ * Group ids are bound to their creator onchain: the first 20 bytes must be the creator address and the
+ * remaining 12 bytes are a random salt.
+ */
+export function createRandomGroupId(creator: `0x${string}`) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(creator)) throw new Error('GROUP_CREATOR_INVALID');
+  const salt = crypto.getRandomValues(new Uint8Array(12));
+  const saltHex = Array.from(salt, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `0x${creator.slice(2).toLowerCase()}${saltHex}` as `0x${string}`;
 }
 
 export async function createGroupEncryption(

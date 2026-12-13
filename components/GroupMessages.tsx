@@ -276,7 +276,7 @@ export default function GroupMessages({ language }: { language: Language }) {
     try {
       setStatus(copy.preparing);
       const keys = await memberKeys(parsedMemberInput.members);
-      const groupId = modal === 'create' ? createRandomGroupId() : selected!.record.id;
+      const groupId = modal === 'create' ? createRandomGroupId(address) : selected!.record.id;
       const epoch = modal === 'create' ? 1 : Number(selected!.record.currentEpoch) + 1;
       const encrypted = await createGroupEncryption(groupName.trim(), address, keys, {
         chainId: arcNetwork.id,

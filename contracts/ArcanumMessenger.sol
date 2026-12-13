@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
+/// @dev Review notes (see OLYMPIX_SUBMISSION.md):
+///  - F-08 the initial fee wallet is a constant, but it can be rotated with proposeFeeClaimWallet/acceptFeeClaimWallet.
+///  - F-12 encryption keys and the isPrivate flag are not validated onchain; confidentiality depends on client-side encryption.
+///  - F-13 getInbox/getOutbox are unbounded; use the paged getters for large mailboxes.
 contract ArcanumMessenger {
     uint256 public constant PRIVATE_MESSAGE_FEE = 0.05 ether;
     uint256 public constant PUBLIC_MESSAGE_FEE = 0.01 ether;
@@ -22,6 +26,8 @@ contract ArcanumMessenger {
     mapping(address => uint256[]) private outbox;
     mapping(address => string) public encryptionKeys;
     mapping(address => bool) public feeClaimWhitelist;
+    address public feeClaimWallet;
+    address public pendingFeeClaimWallet;
     bool private claimingFees;
 
     event MessageSent(
@@ -35,6 +41,8 @@ contract ArcanumMessenger {
     event EncryptionKeyRegistered(address indexed account, string publicKey);
     event FeePaid(address indexed sender, uint256 indexed id, uint256 amount);
     event FeesClaimed(address indexed claimer, uint256 amount);
+    event FeeClaimWalletProposed(address indexed currentWallet, address indexed pendingWallet);
+    event FeeClaimWalletChanged(address indexed previousWallet, address indexed newWallet);
 
     modifier onlyFeeClaimer() {
         require(feeClaimWhitelist[msg.sender], "FEE_CLAIM_NOT_ALLOWED");
@@ -50,6 +58,7 @@ contract ArcanumMessenger {
 
     constructor() {
         feeClaimWhitelist[FEE_CLAIM_WALLET] = true;
+        feeClaimWallet = FEE_CLAIM_WALLET;
     }
 
     function registerEncryptionKey(string calldata publicKey) external {
@@ -115,14 +124,32 @@ contract ArcanumMessenger {
         return messages.length;
     }
 
+    /// Current fee wallet nominates a replacement; the replacement must accept (F-08).
+    function proposeFeeClaimWallet(address newWallet) external {
+        require(msg.sender == feeClaimWallet, "FEE_CLAIM_NOT_ALLOWED");
+        require(newWallet != address(0), "FEE_WALLET_REQUIRED");
+        pendingFeeClaimWallet = newWallet;
+        emit FeeClaimWalletProposed(msg.sender, newWallet);
+    }
+
+    function acceptFeeClaimWallet() external {
+        require(msg.sender == pendingFeeClaimWallet, "PENDING_FEE_WALLET_REQUIRED");
+        address previous = feeClaimWallet;
+        feeClaimWhitelist[previous] = false;
+        feeClaimWhitelist[msg.sender] = true;
+        feeClaimWallet = msg.sender;
+        pendingFeeClaimWallet = address(0);
+        emit FeeClaimWalletChanged(previous, msg.sender);
+    }
+
     function claim_fees() external onlyFeeClaimer nonReentrantClaim {
         uint256 balance = address(this).balance;
         require(balance > 0, "NO_FEES");
 
+        emit FeesClaimed(msg.sender, balance);
+
         (bool sent, ) = msg.sender.call{value: balance}("");
         require(sent, "CLAIM_FAILED");
-
-        emit FeesClaimed(msg.sender, balance);
     }
 
     function _messagesFor(uint256[] storage ids) private view returns (Message[] memory) {

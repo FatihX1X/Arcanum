@@ -102,10 +102,19 @@ describe('ArcanumGigBoard', function () {
     await expect(board.connect(creator).createGig(0, 0, '', 'body', 1)).to.be.revertedWith('TITLE_REQUIRED');
     await expect(board.connect(creator).createGig(0, 0, 'x'.repeat(121), 'body', 1)).to.be.revertedWith('TITLE_TOO_LARGE');
 
-    await expect(board.connect(creator).configureEscrow(escrowSigner.address))
+    const Escrow = await ethers.getContractFactory('ArcanumEscrow');
+    const escrow = await Escrow.deploy(await board.getAddress());
+    const otherBoard = await (await ethers.getContractFactory('ArcanumGigBoard')).deploy();
+    const foreignEscrow = await Escrow.deploy(await otherBoard.getAddress());
+
+    await expect(board.connect(creator).configureEscrow(escrowSigner.address)).to.be.revertedWith('ESCROW_NOT_CONTRACT');
+    await expect(board.connect(creator).configureEscrow(await foreignEscrow.getAddress())).to.be.revertedWith('ESCROW_BOARD_MISMATCH');
+    await expect(board.connect(creator).configureEscrow(await escrow.getAddress()))
       .to.emit(board, 'EscrowContractConfigured')
-      .withArgs(escrowSigner.address);
+      .withArgs(await escrow.getAddress());
     await expect(board.connect(creator).configureEscrow(arbiter.address)).to.be.revertedWith('ESCROW_ALREADY_CONFIGURED');
-    await expect((await deployFixture()).board.connect(responder).configureEscrow(escrowSigner.address)).to.be.revertedWith('CONFIGURATOR_REQUIRED');
+    await expect((await deployFixture()).board.connect(responder).configureEscrow(await escrow.getAddress())).to.be.revertedWith('CONFIGURATOR_REQUIRED');
+    await expect(board.connect(responder).proposeTerms(0, 1, 7, await board.getAddress(), termsHash, 'note')).to.be.revertedWith('ARBITER_INVALID');
+    await expect(board.connect(responder).proposeTerms(0, 1, 7, await escrow.getAddress(), termsHash, 'note')).to.be.revertedWith('ARBITER_INVALID');
   });
 });

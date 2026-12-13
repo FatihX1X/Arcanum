@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
+/// @dev Review notes (see OLYMPIX_SUBMISSION.md):
+///  - F-03 batches are atomic: one recipient that rejects native value (or is restricted) reverts the whole batch.
 contract ArcanumBulkSender {
     uint256 public constant MAX_RECIPIENTS = 100;
     uint256 public batchCount;
@@ -36,9 +38,9 @@ contract ArcanumBulkSender {
         batchCount = batchId + 1;
 
         for (uint256 i = 0; i < recipients.length; i++) {
+            emit TransferSent(batchId, i, recipients[i], amounts[i]);
             (bool sent, ) = recipients[i].call{value: amounts[i]}("");
             require(sent, "TRANSFER_FAILED");
-            emit TransferSent(batchId, i, recipients[i], amounts[i]);
         }
 
         emit BatchSent(batchId, msg.sender, recipients.length, totalAmount);
