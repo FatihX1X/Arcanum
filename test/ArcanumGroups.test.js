@@ -26,7 +26,7 @@ describe('ArcanumGroups', function () {
       member,
       other,
       outsider,
-      groupId: ethers.keccak256(ethers.toUtf8Bytes('group-one')),
+      groupId: ethers.concat([owner.address, ethers.dataSlice(ethers.keccak256(ethers.toUtf8Bytes('group-one')), 0, 12)]),
       fee: ethers.parseEther('0.05'),
     };
   }
@@ -181,5 +181,46 @@ describe('ArcanumGroups', function () {
     await expect(groups.getMessagesPage(groupId, 0, 101)).to.be.revertedWith('PAGE_TOO_LARGE');
     await expect(groups.connect(outsider).claim_fees()).to.be.revertedWith('FEE_CLAIM_NOT_ALLOWED');
     await expect(groups.connect(feeClaimer).claim_fees()).to.emit(groups, 'FeesClaimed').withArgs(FEE_CLAIM_WALLET, fee * 3n);
+  });
+
+  it('binds group ids to their creator so a copied id cannot be reserved by another account', async function () {
+    const { groups, owner, member, groupId } = await deployFixture();
+    const members = [member.address, owner.address];
+    const envelopes = ['member-envelope', 'owner-envelope'];
+    await expect(groups.connect(member).createGroup(groupId, members, 'metadata', envelopes))
+      .to.be.revertedWith('GROUP_ID_NOT_BOUND_TO_CREATOR');
+    await expect(groups.connect(owner).createGroup(ethers.keccak256(ethers.toUtf8Bytes('unbound')), members, 'metadata', envelopes))
+      .to.be.revertedWith('GROUP_ID_NOT_BOUND_TO_CREATOR');
+    await groups.connect(owner).createGroup(groupId, members, 'metadata', envelopes);
+    expect((await groups.getGroup(groupId)).owner).to.equal(owner.address);
+  });
+
+  it('pages a member group list', async function () {
+    const fixture = await deployFixture();
+    const { groups, owner, member } = fixture;
+    for (let i = 0; i < 3; i += 1) {
+      const id = ethers.concat([owner.address, ethers.zeroPadValue(ethers.toBeHex(i + 1), 12)]);
+      await groups.connect(owner).createGroup(id, [owner.address, member.address], 'metadata', ['a', 'b']);
+    }
+    expect(await groups.groupCountFor(member.address)).to.equal(3);
+    expect(await groups.getGroupsPage(member.address, 1, 2)).to.have.length(2);
+    expect(await groups.getGroupsPage(member.address, 3, 2)).to.have.length(0);
+    await expect(groups.getGroupsPage(member.address, 0, 101)).to.be.revertedWith('PAGE_TOO_LARGE');
+  });
+
+  it('rotates the fee wallet in two steps and moves claim rights', async function () {
+    const { groups, owner, outsider } = await deployFixture();
+    const feeClaimer = await impersonateFeeClaimer();
+    await expect(groups.connect(outsider).proposeFeeClaimWallet(outsider.address)).to.be.revertedWith('FEE_CLAIM_NOT_ALLOWED');
+    await expect(groups.connect(feeClaimer).proposeFeeClaimWallet(ethers.ZeroAddress)).to.be.revertedWith('FEE_WALLET_REQUIRED');
+    await groups.connect(feeClaimer).proposeFeeClaimWallet(outsider.address);
+    await expect(groups.connect(owner).acceptFeeClaimWallet()).to.be.revertedWith('PENDING_FEE_WALLET_REQUIRED');
+    await expect(groups.connect(outsider).acceptFeeClaimWallet())
+      .to.emit(groups, 'FeeClaimWalletChanged')
+      .withArgs(FEE_CLAIM_WALLET, outsider.address);
+    expect(await groups.feeClaimWallet()).to.equal(outsider.address);
+    expect(await groups.feeClaimWhitelist(FEE_CLAIM_WALLET)).to.equal(false);
+    expect(await groups.feeClaimWhitelist(outsider.address)).to.equal(true);
+    await expect(groups.connect(feeClaimer).claim_fees()).to.be.revertedWith('FEE_CLAIM_NOT_ALLOWED');
   });
 });

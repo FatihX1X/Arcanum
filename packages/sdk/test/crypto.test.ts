@@ -3,6 +3,7 @@ import {
   assertEscrowChatPayload,
   assertPrivatePayloadV3,
   configureKeyStorage,
+  createRandomGroupId,
   createMemoryKeyStorage,
   decryptEscrowChatMessage,
   decryptGroupMessage,
@@ -61,5 +62,14 @@ describe('Arcanum crypto', () => {
     const payload = await encryptGroupMessage('group hello', encoded, sender, context);
     expect(await decryptGroupMessage(payload, encoded, { ...context, sender })).toBe('group hello');
     await expect(decryptGroupMessage(payload, encoded, { ...context, epoch: 2, sender })).rejects.toThrow('GROUP_EPOCH_MISMATCH');
+  });
+
+  it('creates group ids bound to the creator address', () => {
+    const creator = '0x3406584CCD8cc2fa38BfD3ece96d5dD4371B0040' as `0x${string}`;
+    const id = createRandomGroupId(creator);
+    expect(id).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(id.slice(0, 42)).toBe(creator.toLowerCase());
+    expect(createRandomGroupId(creator)).not.toBe(id);
+    expect(() => createRandomGroupId('0x1234' as `0x${string}`)).toThrow('GROUP_CREATOR_INVALID');
   });
 });

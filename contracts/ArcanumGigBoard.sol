@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
+interface IArcanumEscrowLink {
+    function GIG_BOARD() external view returns (address);
+}
+
+/// @dev Review notes (see OLYMPIX_SUBMISSION.md):
+///  - F-10 configureEscrow is one-shot; it now requires a contract whose GIG_BOARD() points back to this board.
+///  - F-11 the arbiter is chosen by the proposer; it must differ from payer, provider, this board and the escrow contract.
 contract ArcanumGigBoard {
     uint256 public constant MAX_TITLE_BYTES = 120;
     uint256 public constant MAX_DESCRIPTION_BYTES = 2048;
@@ -126,6 +133,8 @@ contract ArcanumGigBoard {
         require(msg.sender == CONFIGURATOR, "CONFIGURATOR_REQUIRED");
         require(escrowContract == address(0), "ESCROW_ALREADY_CONFIGURED");
         require(escrowAddress != address(0), "ESCROW_REQUIRED");
+        require(escrowAddress.code.length > 0, "ESCROW_NOT_CONTRACT");
+        require(IArcanumEscrowLink(escrowAddress).GIG_BOARD() == address(this), "ESCROW_BOARD_MISMATCH");
         escrowContract = escrowAddress;
         emit EscrowContractConfigured(escrowAddress);
     }
@@ -388,6 +397,7 @@ contract ArcanumGigBoard {
         (address payer, address provider) = _roles(gig, conversation);
         require(arbiter != address(0), "ARBITER_REQUIRED");
         require(arbiter != payer && arbiter != provider, "ARBITER_MUST_BE_INDEPENDENT");
+        require(arbiter != address(this) && arbiter != escrowContract, "ARBITER_INVALID");
 
         proposalId = proposals.length;
         _supersedePendingProposal(conversation, proposalId);

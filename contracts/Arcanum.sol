@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
 // Legacy prototype. The application and deployment suite use ArcanumMessenger.
 // Do not deploy this prototype as an additional production service.
+/// @dev Review notes (see OLYMPIX_SUBMISSION.md):
+///  - F-06 legacy prototype: unbounded inbox growth, no ciphertext size limit and no sender cost; getMyMessages is not safe for large inboxes. Not part of the deployed suite.
 contract Arcanum {
     struct Message {
         address sender;

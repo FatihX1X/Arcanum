@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
 interface IArcanumGigBoardEscrow {
     function getFundableProposal(uint256 proposalId) external view returns (
@@ -17,11 +17,20 @@ interface IArcanumGigBoardEscrow {
     function markEscrowFinalized(uint256 gigId, uint256 escrowId, uint8 finalEscrowStatus) external;
 }
 
+/// @dev Review notes (see OLYMPIX_SUBMISSION.md):
+///  - F-01 a disputed escrow is settled by its arbiter, or by agreement of both parties (agreeSettlement), or the
+///    parties can jointly replace an inactive arbiter after ARBITER_GRACE_PERIOD (proposeArbiter). `deadline` stays informational.
+///  - F-02 payouts try a direct transfer with a bounded gas amount; if it fails the amount is credited to the
+///    beneficiary, who pulls it with withdraw() or withdrawTo(). A failed transfer never blocks settlement.
+///  - F-09 either party can open a dispute while Locked, which blocks release and refund.
 contract ArcanumEscrow {
     uint256 public constant MAX_EVIDENCE_URI_BYTES = 512;
     uint256 public constant MAX_PAGE_SIZE = 100;
+    uint256 public constant ARBITER_GRACE_PERIOD = 14 days;
+    uint256 public constant PAYOUT_GAS_LIMIT = 100_000;
 
     enum EscrowStatus { Locked, Released, Refunded, Disputed }
+    enum SettlementVote { None, Release, Refund }
 
     struct Escrow {
         uint256 id;
@@ -52,6 +61,10 @@ contract ArcanumEscrow {
     mapping(uint256 => Evidence[]) private escrowEvidence;
     mapping(address => uint256[]) private userEscrows;
     bool private entered;
+    mapping(address => uint256) public pendingWithdrawals;
+    mapping(uint256 => uint64) public disputeOpenedAt;
+    mapping(uint256 => mapping(address => SettlementVote)) private settlementVotes;
+    mapping(uint256 => mapping(address => address)) private arbiterProposals;
 
     event EscrowLocked(
         uint256 indexed escrowId,
@@ -82,6 +95,12 @@ contract ArcanumEscrow {
         string resolutionURI
     );
 
+    event PayoutCredited(uint256 indexed escrowId, address indexed beneficiary, uint256 amount);
+    event Withdrawn(address indexed account, address indexed to, uint256 amount);
+    event SettlementVoted(uint256 indexed escrowId, address indexed party, bool releaseToProvider);
+    event ArbiterReplacementProposed(uint256 indexed escrowId, address indexed party, address indexed newArbiter);
+    event ArbiterReplaced(uint256 indexed escrowId, address indexed oldArbiter, address indexed newArbiter);
+
     modifier nonReentrant() {
         require(!entered, "REENTRANT_CALL");
         entered = true;
@@ -91,6 +110,7 @@ contract ArcanumEscrow {
 
     constructor(address gigBoard) {
         require(gigBoard != address(0), "GIG_BOARD_REQUIRED");
+        require(gigBoard.code.length > 0, "GIG_BOARD_NOT_CONTRACT");
         GIG_BOARD = IArcanumGigBoardEscrow(gigBoard);
     }
 
@@ -110,7 +130,11 @@ contract ArcanumEscrow {
         require(msg.sender == payer, "PAYER_REQUIRED");
         require(msg.value == amount, "INVALID_ESCROW_AMOUNT");
         require(provider != address(0) && provider != payer, "INVALID_PROVIDER");
-        require(arbiter != address(0) && arbiter != payer && arbiter != provider, "INVALID_ARBITER");
+        require(
+            arbiter != address(0) && arbiter != payer && arbiter != provider && arbiter != address(this)
+                && arbiter != address(GIG_BOARD),
+            "INVALID_ARBITER"
+        );
         require(timeoutDays == 7 || timeoutDays == 14, "INVALID_TIMEOUT");
         require(termsHash != bytes32(0), "TERMS_HASH_REQUIRED");
 
@@ -147,8 +171,8 @@ contract ArcanumEscrow {
         require(msg.sender == item.payer, "PAYER_REQUIRED");
         item.status = EscrowStatus.Released;
         GIG_BOARD.markEscrowFinalized(item.gigId, escrowId, uint8(EscrowStatus.Released));
-        _payout(item.provider, item.amount);
         emit EscrowReleased(escrowId, item.provider, item.amount);
+        _payout(escrowId, item.provider, item.amount);
     }
 
     function refund(uint256 escrowId) external nonReentrant {
@@ -157,8 +181,8 @@ contract ArcanumEscrow {
         require(msg.sender == item.provider, "PROVIDER_REQUIRED");
         item.status = EscrowStatus.Refunded;
         GIG_BOARD.markEscrowFinalized(item.gigId, escrowId, uint8(EscrowStatus.Refunded));
-        _payout(item.payer, item.amount);
         emit EscrowRefunded(escrowId, item.payer, item.amount);
+        _payout(escrowId, item.payer, item.amount);
     }
 
     function openDispute(uint256 escrowId, bytes32 evidenceHash, string calldata evidenceURI) external {
@@ -166,6 +190,7 @@ contract ArcanumEscrow {
         require(item.status == EscrowStatus.Locked, "ESCROW_NOT_LOCKED");
         _requireParty(item);
         item.status = EscrowStatus.Disputed;
+        disputeOpenedAt[escrowId] = uint64(block.timestamp);
         emit EscrowDisputed(escrowId, msg.sender, uint64(block.timestamp));
         _storeEvidence(escrowId, evidenceHash, evidenceURI);
     }
@@ -195,13 +220,84 @@ contract ArcanumEscrow {
         GIG_BOARD.markEscrowFinalized(item.gigId, escrowId, uint8(resolution));
 
         address recipient = releaseToProvider ? item.provider : item.payer;
-        _payout(recipient, item.amount);
         emit DisputeResolved(escrowId, msg.sender, resolution, resolutionHash, resolutionURI);
         if (releaseToProvider) {
             emit EscrowReleased(escrowId, item.provider, item.amount);
         } else {
             emit EscrowRefunded(escrowId, item.payer, item.amount);
         }
+        _payout(escrowId, recipient, item.amount);
+    }
+
+    /// Both parties agree on the outcome of a disputed escrow; no arbiter action is needed (F-01).
+    function agreeSettlement(uint256 escrowId, bool releaseToProvider) external nonReentrant {
+        Escrow storage item = _escrow(escrowId);
+        require(item.status == EscrowStatus.Disputed, "ESCROW_NOT_DISPUTED");
+        _requireParty(item);
+
+        SettlementVote vote = releaseToProvider ? SettlementVote.Release : SettlementVote.Refund;
+        settlementVotes[escrowId][msg.sender] = vote;
+        emit SettlementVoted(escrowId, msg.sender, releaseToProvider);
+
+        address counterparty = msg.sender == item.payer ? item.provider : item.payer;
+        if (settlementVotes[escrowId][counterparty] != vote) return;
+
+        EscrowStatus resolution = releaseToProvider ? EscrowStatus.Released : EscrowStatus.Refunded;
+        item.status = resolution;
+        GIG_BOARD.markEscrowFinalized(item.gigId, escrowId, uint8(resolution));
+        address recipient = releaseToProvider ? item.provider : item.payer;
+        if (releaseToProvider) {
+            emit EscrowReleased(escrowId, item.provider, item.amount);
+        } else {
+            emit EscrowRefunded(escrowId, item.payer, item.amount);
+        }
+        _payout(escrowId, recipient, item.amount);
+    }
+
+    /// Both parties jointly replace an arbiter that has not acted for ARBITER_GRACE_PERIOD (F-01).
+    function proposeArbiter(uint256 escrowId, address newArbiter) external {
+        Escrow storage item = _escrow(escrowId);
+        require(item.status == EscrowStatus.Disputed, "ESCROW_NOT_DISPUTED");
+        _requireParty(item);
+        require(block.timestamp >= uint256(disputeOpenedAt[escrowId]) + ARBITER_GRACE_PERIOD, "ARBITER_GRACE_ACTIVE");
+        require(
+            newArbiter != address(0) && newArbiter != item.payer && newArbiter != item.provider
+                && newArbiter != address(this) && newArbiter != address(GIG_BOARD),
+            "INVALID_ARBITER"
+        );
+
+        arbiterProposals[escrowId][msg.sender] = newArbiter;
+        emit ArbiterReplacementProposed(escrowId, msg.sender, newArbiter);
+
+        address counterparty = msg.sender == item.payer ? item.provider : item.payer;
+        if (arbiterProposals[escrowId][counterparty] != newArbiter) return;
+
+        address oldArbiter = item.arbiter;
+        item.arbiter = newArbiter;
+        if (newArbiter != oldArbiter) userEscrows[newArbiter].push(escrowId); // the new arbiter can discover the escrow
+        disputeOpenedAt[escrowId] = uint64(block.timestamp);
+        delete arbiterProposals[escrowId][item.payer];
+        delete arbiterProposals[escrowId][item.provider];
+        emit ArbiterReplaced(escrowId, oldArbiter, newArbiter);
+    }
+
+    /// Pull a credited payout to the caller (F-02).
+    function withdraw() external nonReentrant {
+        _withdraw(payable(msg.sender));
+    }
+
+    /// Pull a credited payout to a different address chosen by the beneficiary (F-02).
+    function withdrawTo(address payable to) external nonReentrant {
+        require(to != address(0), "RECIPIENT_REQUIRED");
+        _withdraw(to);
+    }
+
+    function pendingSettlementVote(uint256 escrowId, address party) external view returns (SettlementVote) {
+        return settlementVotes[escrowId][party];
+    }
+
+    function pendingArbiterProposal(uint256 escrowId, address party) external view returns (address) {
+        return arbiterProposals[escrowId][party];
     }
 
     function getEscrow(uint256 escrowId) external view returns (Escrow memory) { return _escrow(escrowId); }
@@ -256,9 +352,27 @@ contract ArcanumEscrow {
         require(msg.sender == item.payer || msg.sender == item.provider, "ESCROW_PARTY_REQUIRED");
     }
 
-    function _payout(address recipient, uint256 amount) private {
-        (bool sent, ) = recipient.call{value: amount}("");
-        require(sent, "PAYOUT_FAILED");
+    function _payout(uint256 escrowId, address recipient, uint256 amount) private {
+        // Return data is ignored on purpose: the call below copies none, so a recipient cannot grief settlement
+        // with a huge return payload. Gas is capped so a recipient cannot burn the caller's gas either.
+        bool sent;
+        uint256 gasLimit = PAYOUT_GAS_LIMIT;
+        assembly {
+            sent := call(gasLimit, recipient, amount, 0, 0, 0, 0)
+        }
+        if (!sent) {
+            pendingWithdrawals[recipient] += amount;
+            emit PayoutCredited(escrowId, recipient, amount);
+        }
+    }
+
+    function _withdraw(address payable to) private {
+        uint256 amount = pendingWithdrawals[msg.sender];
+        require(amount > 0, "NO_PENDING_WITHDRAWAL");
+        pendingWithdrawals[msg.sender] = 0;
+        emit Withdrawn(msg.sender, to, amount);
+        (bool sent, ) = to.call{value: amount}("");
+        require(sent, "WITHDRAW_FAILED");
     }
 
     function _escrow(uint256 escrowId) private view returns (Escrow storage) {

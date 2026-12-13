@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
 interface IArcanumEncryptionKeyRegistry {
     function encryptionKeys(address account) external view returns (string memory);
 }
 
+/// @dev Review notes (see OLYMPIX_SUBMISSION.md):
+///  - F-04 group ids are bound to their creator: the first 20 bytes of the id must be the creator address (the other 12 bytes are a salt).
+///  - F-05 any account can still be added to a group by its creator (if a key is registered); use getGroupsPage/groupCountFor instead of the unbounded getGroupsFor.
+///  - F-08 the initial fee wallet is a constant, but it can be rotated with proposeFeeClaimWallet/acceptFeeClaimWallet.
 contract ArcanumGroups {
     uint256 public constant GROUP_MESSAGE_FEE = 0.05 ether;
     uint256 public constant MAX_MEMBERS = 25;
@@ -40,6 +44,8 @@ contract ArcanumGroups {
     mapping(bytes32 => mapping(uint64 => mapping(address => string))) private keyEnvelopes;
     mapping(bytes32 => GroupMessage[]) private groupMessages;
     mapping(address => bool) public feeClaimWhitelist;
+    address public feeClaimWallet;
+    address public pendingFeeClaimWallet;
     bool private locked;
 
     event GroupCreated(bytes32 indexed groupId, address indexed owner, uint64 indexed epoch, uint256 memberCount);
@@ -53,6 +59,8 @@ contract ArcanumGroups {
     );
     event FeePaid(address indexed sender, bytes32 indexed groupId, uint256 indexed messageId, uint256 amount);
     event FeesClaimed(address indexed claimer, uint256 amount);
+    event FeeClaimWalletProposed(address indexed currentWallet, address indexed pendingWallet);
+    event FeeClaimWalletChanged(address indexed previousWallet, address indexed newWallet);
 
     modifier onlyGroupOwner(bytes32 groupId) {
         require(groups[groupId].owner == msg.sender, "GROUP_OWNER_REQUIRED");
@@ -68,8 +76,10 @@ contract ArcanumGroups {
 
     constructor(address keyRegistry) {
         require(keyRegistry != address(0), "KEY_REGISTRY_REQUIRED");
+        require(keyRegistry.code.length > 0, "KEY_REGISTRY_NOT_CONTRACT");
         KEY_REGISTRY = keyRegistry;
         feeClaimWhitelist[FEE_CLAIM_WALLET] = true;
+        feeClaimWallet = FEE_CLAIM_WALLET;
     }
 
     function createGroup(
@@ -79,6 +89,7 @@ contract ArcanumGroups {
         string[] calldata envelopes
     ) external returns (bytes32) {
         require(groupId != bytes32(0), "GROUP_ID_REQUIRED");
+        require(address(bytes20(groupId)) == msg.sender, "GROUP_ID_NOT_BOUND_TO_CREATOR");
         require(groups[groupId].owner == address(0), "GROUP_ALREADY_EXISTS");
         _validateGroupInput(members, encryptedMetadata, envelopes);
 
@@ -166,6 +177,30 @@ contract ArcanumGroups {
         return userGroups[account];
     }
 
+    function groupCountFor(address account) external view returns (uint256) {
+        return userGroups[account].length;
+    }
+
+    function getGroupsPage(address account, uint256 offset, uint256 limit) external view returns (bytes32[] memory) {
+        require(limit <= MAX_PAGE_SIZE, "PAGE_TOO_LARGE");
+
+        bytes32[] storage ids = userGroups[account];
+        if (offset >= ids.length || limit == 0) {
+            return new bytes32[](0);
+        }
+
+        uint256 end = offset + limit;
+        if (end > ids.length) {
+            end = ids.length;
+        }
+
+        bytes32[] memory result = new bytes32[](end - offset);
+        for (uint256 i = offset; i < end; i++) {
+            result[i - offset] = ids[i];
+        }
+        return result;
+    }
+
     function getKeyEnvelope(bytes32 groupId, uint64 epoch, address account) external view returns (string memory) {
         return keyEnvelopes[groupId][epoch][account];
     }
@@ -198,14 +233,32 @@ contract ArcanumGroups {
         return result;
     }
 
+    /// Current fee wallet nominates a replacement; the replacement must accept (F-08).
+    function proposeFeeClaimWallet(address newWallet) external {
+        require(msg.sender == feeClaimWallet, "FEE_CLAIM_NOT_ALLOWED");
+        require(newWallet != address(0), "FEE_WALLET_REQUIRED");
+        pendingFeeClaimWallet = newWallet;
+        emit FeeClaimWalletProposed(msg.sender, newWallet);
+    }
+
+    function acceptFeeClaimWallet() external {
+        require(msg.sender == pendingFeeClaimWallet, "PENDING_FEE_WALLET_REQUIRED");
+        address previous = feeClaimWallet;
+        feeClaimWhitelist[previous] = false;
+        feeClaimWhitelist[msg.sender] = true;
+        feeClaimWallet = msg.sender;
+        pendingFeeClaimWallet = address(0);
+        emit FeeClaimWalletChanged(previous, msg.sender);
+    }
+
     function claim_fees() external nonReentrant {
         require(feeClaimWhitelist[msg.sender], "FEE_CLAIM_NOT_ALLOWED");
         uint256 balance = address(this).balance;
         require(balance > 0, "NO_FEES");
 
+        emit FeesClaimed(msg.sender, balance);
         (bool sent, ) = msg.sender.call{value: balance}("");
         require(sent, "CLAIM_FAILED");
-        emit FeesClaimed(msg.sender, balance);
     }
 
     function _validateGroupInput(
