@@ -14,9 +14,9 @@
 | `contracts/Arcanum.sol` | `877e6b38b782564bcb57983c1b8a4ef22c524d9a3999a258ea7bad8a9510739f` | `04cbbb20971821fd50b045f4835aff7a0af46cbddc0ab3b69016a6f22fdc0e16` |
 | `contracts/ArcanumAgents.sol` | `58c0f18777c3234041ab80dfa664b83ec8790c029c7062739906713325fd1411` | `dd460513c1f7ea7e7513632da71516feb62ec5e435c4d2d93b4eee541cdf07bf` |
 | `contracts/ArcanumBulkSender.sol` | `550f8b3186010e56e47a5705540dbd0c6473547458ffa1ca8c2713e94f4bae64` | `fce3fd7995a70ffb065a831f9d39e6a2da9798a86d6578592e105c0a94fa58f2` |
-| `contracts/ArcanumEscrow.sol` | `f0568df34b92b437170abd82c779ea29ddff00409a9a36777013b08e09a90deb` | `7bf135fe9df77a205f96f3eefbfb345774bc93b28bba25c1ee375708fb8cfd90` |
-| `contracts/ArcanumGigBoard.sol` | `055b96b4c8f8e03d69edbd501f74393f86d8204029098ef9f0200c08329aaef6` | `f69ddbc97eb7d29ba06626f80232d70aaa4f0dfd4fd7972697006bf0f13da2ca` |
-| `contracts/ArcanumGroups.sol` | `4bf627d5c01cc1c678fa7b2fc09bf25056d8a7b84c849d41514fb18b2e5e8268` | `60474dc49c5a0c09acb3cb965125ffe1d90457bc03ca240aa5929973519c8fdd` |
+| `contracts/ArcanumEscrow.sol` | `f0568df34b92b437170abd82c779ea29ddff00409a9a36777013b08e09a90deb` | `99611ce6be3c9f558a81e5aa065bdc3669e26318335d83367294cc8250b513e9` |
+| `contracts/ArcanumGigBoard.sol` | `055b96b4c8f8e03d69edbd501f74393f86d8204029098ef9f0200c08329aaef6` | `2455f11bbf4e934707183b0311caad02104931267c21049a723c4aabef2ded5a` |
+| `contracts/ArcanumGroups.sol` | `4bf627d5c01cc1c678fa7b2fc09bf25056d8a7b84c849d41514fb18b2e5e8268` | `1ea5c693086bca4d20064bee3399ef67c5cd4dd353948f08c0afa6eac4ac62e6` |
 | `contracts/ArcanumMessenger.sol` | `083479055ac48358d35dc70f638f287abc8b7c75e8e0ab17e632eca871586e3a` | `ad03baea939f3a01192c270079c4e35b404f9760acd5a7fc63104d04ec3c6358` |
 
 **Behavior changes made by the fixes**
@@ -65,20 +65,21 @@ Severity is my reconciliation of the reviewers' ratings (they differed for F-01 
 | F-17 | Medium | Slither | uninitialized-local `totalAmount` | contracts/ArcanumBulkSender.sol:29 | False positive | Solidity zero-initializes locals; covered by a test |
 | F-18 | Low | Slither | calls-loop (3 sites) | ArcanumBulkSender.sol:42; ArcanumGroups.sol:276 (createGroup and updateMembers) | Accepted risk | Loops are capped (100 recipients, 25 members); the Groups call is a read-only call to the key registry |
 | F-19 | Low | Slither | reentrancy-events in `claim_fees` (event after the transfer) | contracts/ArcanumMessenger.sol:145-153 (same pattern fixed in Agents and Groups) | Fixed | `FeesClaimed` is now emitted before the transfer; reentrancy guard was already in place |
-| F-20 | Low | Slither | timestamp (20 sites) | Arcanum.sol, ArcanumAgents.sol, ArcanumEscrow.sol, ArcanumGigBoard.sol, ArcanumGroups.sol | False positive | Flagged comparisons are on array lengths and enum states; the real time uses are the escrow deadline (`isOverdue`, a view) and the 14-day arbiter grace period |
+| F-20 | Low | Slither | timestamp (22 sites) | Arcanum.sol, ArcanumAgents.sol, ArcanumEscrow.sol, ArcanumGigBoard.sol, ArcanumGroups.sol | False positive | Flagged comparisons are on array lengths and enum states; the real time uses are the escrow deadline (`isOverdue`, a view), the 14-day arbiter grace period and the 30-day dispute timeout (F-32) |
 | F-21 | Informational | Slither | low-level-calls (6 sites) and assembly (1 site) | Agents (2), BulkSender, Escrow, Groups, Messenger | Accepted risk | Needed to send native value; return values are checked. The one assembly block is the gas-capped payout call |
 | F-22 | Informational | Slither | naming-convention (7 sites: `claim_fees` x3, `GIG_BOARD` (Escrow and the board's link interface), `CONFIGURATOR`, `KEY_REGISTRY`) | Messenger, Agents, Groups, Escrow, GigBoard | Accepted risk | Renaming would change the public interface |
 | F-23 | Informational | review | String revert reasons instead of custom errors in all contracts | all seven files | Accepted risk | Gas and diagnostics only; changing it would change revert data that clients and tests match on |
 | F-24 | Low | review | Events were emitted after native-value calls (log-ordering weakness) | Escrow, BulkSender, Agents, Messenger, Groups | Fixed | Events moved before the call; no state change |
 | F-25 | Low | review | An agent payment to a recipient that cannot receive native value reverts the whole message | contracts/ArcanumAgents.sol:130-175 | Accepted risk | Existing tests treat rollback as intended; the sender can resend without a payment |
-| F-26 | Low | review | `BatchSent` is still emitted after the recipient calls, and Escrow events still follow the calls into the trusted GigBoard | contracts/ArcanumBulkSender.sol:46; contracts/ArcanumEscrow.sol:163-164, 173, 183, 220, 247 | Accepted risk | Summary event stays last on purpose; GigBoard has no callback path |
+| F-26 | Low | review | `BatchSent` is still emitted after the recipient calls, and Escrow events still follow the calls into the trusted GigBoard | contracts/ArcanumBulkSender.sol:46; contracts/ArcanumEscrow.sol:169, 178-179, 188-189, 225-232, 252-257, 300-301 | Accepted risk | Summary event stays last on purpose; GigBoard has no callback path |
 | F-27 | High | review | A proposal made before `configureEscrow` could name the future escrow as arbiter and still be funded | contracts/ArcanumEscrow.sol:128-137 | Fixed | `fundProposal` rejects the escrow and the board as arbiter |
 | F-28 | Medium | review | A replacement arbiter was not indexed, so `getEscrowsFor` hid its disputes | contracts/ArcanumEscrow.sol:258-282 | Fixed | The new arbiter is added to the escrow index on replacement |
 | F-29 | Medium | review | Constructors accepted dependency addresses without code (`GIG_BOARD`, `KEY_REGISTRY`) | contracts/ArcanumEscrow.sol:111-115; contracts/ArcanumGroups.sol:77-82 | Fixed | Both constructors require deployed code |
-| F-30 | Low | Slither | reentrancy-benign: credit written after the payout call (4 sites in Escrow) | contracts/ArcanumEscrow.sol:355-370 | False positive | Every caller is `nonReentrant` and status is finalized before the call; the credit can be withdrawn only once |
-| F-31 | Low | Slither | return-bomb: payout call copied unbounded return data | contracts/ArcanumEscrow.sol:355-370 | Fixed | The payout uses an assembly `call` with zero output size and a gas cap |
+| F-30 | Low | Slither | reentrancy-benign: credit written after the payout call (5 sites in Escrow: release, refund, resolveDispute, agreeSettlement, claimTimeoutSplit) | contracts/ArcanumEscrow.sol:377-390 | False positive | Every caller is `nonReentrant` and status is finalized before the call; the credit can be withdrawn only once |
+| F-31 | Low | Slither | return-bomb: payout call copied unbounded return data | contracts/ArcanumEscrow.sol:377-390 | Fixed | The payout uses an assembly `call` with zero output size and a gas cap |
+| F-32 | Low | Slither | timestamp: `claimTimeoutSplit` compares `block.timestamp` with `disputeOpenedAt + DISPUTE_TIMEOUT` (new site from the F-01 fix) | contracts/ArcanumEscrow.sol:291-305 | Accepted risk | A real use of time, like the 14-day arbiter grace period. A block producer can shift the timestamp by seconds, which is irrelevant against 30 days; the split pays exactly the escrowed amount whatever the time. Reentrancy: the status is `Split` before the board call and both payouts, and the function is `nonReentrant` (also part of F-30) |
 
-Slither counts: first run (solc 0.8.28, no optimizer) 43 results; run after the first fixes 42; final run (solc 0.8.24, optimizer 200 runs) 48. The additions come from the new escrow code: reentrancy-benign (F-30), the assembly note (F-21) and a few more timestamp and naming sites. No Slither High or Medium result is a real vulnerability.
+Slither counts: first run (solc 0.8.28, no optimizer) 43 results; run after the first fixes 42; run after the fixes (solc 0.8.24, optimizer 200 runs) 48. The additions come from the new escrow code: reentrancy-benign (F-30), the assembly note (F-21) and a few more timestamp and naming sites. Final run after the F-01 timeout split (same settings, Slither 0.11.6): 51 results, 3 Highs (F-15), 4 Mediums (F-16, F-17), 30 Lows, 14 Informational. The same Slither version on the code before the timeout split reports 49; the two new results are both in `claimTimeoutSplit`: one more reentrancy-benign site (F-30) and one timestamp site (F-32, also counted in F-20). No Slither High or Medium result is a real vulnerability.
 
 ## 3. Tests
 
@@ -90,14 +91,14 @@ forge test --root . --contracts contracts --out /tmp/fout --cache-path /tmp/fcac
 
 **Hardhat (existing suite, updated):** `npx hardhat test`
 
-**Test files:** `test/ArcanumMessaging.t.sol` (35 tests), `test/ArcanumGroups.t.sol` (15 tests), `test/ArcanumEscrowGig.t.sol` (34 tests), plus the updated Hardhat files `test/ArcanumEscrow.test.js`, `test/ArcanumGigBoard.test.js`, `test/ArcanumGroups.test.js` and the SDK test `packages/sdk/test/crypto.test.ts`.
+**Test files:** `test/ArcanumMessaging.t.sol` (35 tests), `test/ArcanumGroups.t.sol` (15 tests), `test/ArcanumEscrowGig.t.sol` (47 tests), plus the updated Hardhat files `test/ArcanumEscrow.test.js`, `test/ArcanumGigBoard.test.js`, `test/ArcanumGroups.test.js` and the SDK test `packages/sdk/test/crypto.test.ts`.
 
 **Results:**
-- Foundry: 84 passed, 0 failed, 0 skipped (3 suites, fuzz tests 256 cases each).
-- Hardhat: 114 passing, 0 failing (whole repository suite).
-- SDK unit tests: 13 passed. `tsc --noEmit` and `eslint --max-warnings=0` clean.
+- Foundry: 97 passed, 0 failed, 0 skipped (3 suites, fuzz tests 256 cases each).
+- Hardhat: 137 passing, 0 failing (whole repository suite).
+- SDK unit tests: 14 passed; `sdk:typecheck`, `sdk:check-generated` and `sdk:smoke` pass. `tsc --noEmit`, `eslint --max-warnings=0` and `next build` clean.
 
-Every finding F-01 to F-31 has at least one test named `test_Fxx_...`. Tests for findings that are still open assert the behavior as it is today, so they need updating when you resolve those findings. `test_F01_deadlineIsInformationalAndNeverMovesFunds` still holds after the F-01 fix: only a disputed escrow can time out. `test_F07` needs `--ffi` (it runs `grep` on the contract files).
+Every finding F-01 to F-31 has at least one test named `test_Fxx_...`; F-32 is covered by the F-01 timeout tests. Tests for findings that are still open assert the behavior as it is today, so they need updating when you resolve those findings. `test_F01_deadlineIsInformationalAndNeverMovesFunds` still holds after the F-01 fix: only a disputed escrow can time out. `test_F07` needs `--ffi` (it runs `grep` on the contract files).
 
 | Finding | Tests | Test names |
 | --- | --- | --- |
