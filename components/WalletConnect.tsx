@@ -34,6 +34,7 @@ import {
 } from 'wagmi';
 import { isAddress, zeroAddress } from 'viem';
 import { arcAddEthereumChainParams, arcNetwork, transactionUrl } from '../lib/chain';
+import { useRecentMailbox } from '../lib/pagedReads';
 import { bridgeChainById } from '../lib/bridgeChains';
 import {
   arcanumMessengerAbi,
@@ -238,21 +239,14 @@ export default function WalletConnect() {
     query: { enabled: messageReadsEnabled && isConnected && isCorrectChain && isArcanumMessengerConfigured && privacy === 'private' && recipientValid },
   });
 
-  const { data: inboxMessages, refetch: refetchInbox, isFetching: inboxFetching } = useReadContract({
-    address: arcanumMessengerAddress,
-    abi: arcanumMessengerAbi,
-    functionName: 'getInbox',
-    args: [connectedAddress],
-    query: { enabled: messageReadsEnabled && isConnected && isCorrectChain && isArcanumMessengerConfigured },
-  });
-
-  const { data: sentMessages, refetch: refetchSent, isFetching: sentFetching } = useReadContract({
-    address: arcanumMessengerAddress,
-    abi: arcanumMessengerAbi,
-    functionName: 'getOutbox',
-    args: [connectedAddress],
-    query: { enabled: messageReadsEnabled && isConnected && isCorrectChain && isArcanumMessengerConfigured },
-  });
+  // Paged reads: the unpaginated getInbox/getOutbox can be pushed past RPC gas limits by spam (BugPoCer 6.2.2).
+  const mailbox = useRecentMailbox<ChainMessage>(
+    { address: arcanumMessengerAddress, abi: arcanumMessengerAbi },
+    address,
+    messageReadsEnabled && isConnected && isCorrectChain && isArcanumMessengerConfigured,
+  );
+  const { data: inboxMessages, refetch: refetchInbox, isFetching: inboxFetching } = mailbox.inbox;
+  const { data: sentMessages, refetch: refetchSent, isFetching: sentFetching } = mailbox.outbox;
 
   const receipt = useWaitForTransactionReceipt({ hash: pendingHash, query: { enabled: Boolean(pendingHash) } });
   const inbox = useMemo(() => [...(((inboxMessages ?? []) as ChainMessage[]))].sort(byTimeAsc).reverse(), [inboxMessages]);

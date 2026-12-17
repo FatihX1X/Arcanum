@@ -24,6 +24,7 @@ import {
   type GroupMessageRecord,
   type GroupRecord,
 } from '../lib/groupsContract';
+import { contractHasFunction, readRecentGroupIds } from '../lib/pagedReads';
 import { readableRpcError, withRpcRetry } from '../lib/rpc';
 import type { Language } from './arcanumCopy';
 import { Modal } from './ui';
@@ -55,6 +56,9 @@ const text = {
     encrypted: 'Encrypted message', owner: 'Owner', memberCount: 'members', groupCount: 'groups', emptyMessages: 'No messages in this group yet.', openExplorer: 'Explorer', select: 'Choose a group to start chatting.',
     failed: 'Action failed', close: 'Close', saving: 'Waiting for wallet', noKey: 'Encryption key unavailable for this epoch.',
     rateLimited: 'Arc RPC is busy right now. The request was retried safely; wait a few seconds and try again.',
+    leave: 'Leave group', leaveBlock: 'Leave and block owner',
+    leaveConfirm: 'Leave this group? It disappears from your list and you can no longer post.',
+    leaveBlockConfirm: 'Leave this group and block its owner? The owner will not be able to add you to any group until you unblock them.',
   },
   tr: {
     eyebrow: 'Grup sohbeti', title: 'Şifreli Gruplar', refresh: 'Yenile', empty: 'Henüz şifreli grup yok.',
@@ -72,6 +76,9 @@ const text = {
     encrypted: 'Şifreli mesaj', owner: 'Sahip', memberCount: 'üye', groupCount: 'grup', emptyMessages: 'Bu grupta henüz mesaj yok.', openExplorer: 'Explorer', select: 'Sohbete başlamak için bir grup seçin.',
     failed: 'İşlem başarısız', close: 'Kapat', saving: 'Cüzdan bekleniyor', noKey: 'Bu epoch için şifreleme anahtarı yok.',
     rateLimited: 'Arc RPC şu anda yoğun. İstek güvenli biçimde yeniden denendi; birkaç saniye bekleyip tekrar deneyin.',
+    leave: 'Gruptan ayrıl', leaveBlock: 'Ayrıl ve sahibini engelle',
+    leaveConfirm: 'Bu gruptan ayrılmak istiyor musunuz? Grup listenizden kalkar ve artık mesaj gönderemezsiniz.',
+    leaveBlockConfirm: 'Gruptan ayrılıp sahibini engellemek istiyor musunuz? Engeli kaldırana kadar bu kişi sizi hiçbir gruba ekleyemez.',
   },
 } as const;
 
@@ -103,6 +110,7 @@ export default function GroupMessages({ language }: { language: Language }) {
   const [hash, setHash] = useState<`0x${string}` | undefined>();
   const receipt = useWaitForTransactionReceipt({ hash, chainId: arcNetwork.id });
   const [groups, setGroups] = useState<GroupView[]>([]);
+  const [canLeave, setCanLeave] = useState(false);
   const [selectedId, setSelectedId] = useState<`0x${string}` | ''>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -141,12 +149,13 @@ export default function GroupMessages({ language }: { language: Language }) {
     setLoading(true);
     setError('');
     try {
-      const ids = await withRpcRetry(() => publicClient.readContract({
-        address: arcanumGroupsAddress,
-        abi: arcanumGroupsAbi,
-        functionName: 'getGroupsFor',
-        args: [address],
-      })) as readonly `0x${string}`[];
+      // Newest groups only, read in pages: anyone can add a registered account to groups, so the full
+      // getGroupsFor list can be inflated past RPC gas limits (BugPoCer 6.2.1).
+      const [{ ids }, leaveSupported] = await Promise.all([
+        readRecentGroupIds(publicClient, { address: arcanumGroupsAddress, abi: arcanumGroupsAbi }, address),
+        contractHasFunction(publicClient, arcanumGroupsAddress, 'leaveGroup(bytes32,bool)'),
+      ]);
+      setCanLeave(leaveSupported);
 
       const loaded = await Promise.all(ids.map(async (groupId): Promise<GroupView> => {
         const [record, members, count] = await Promise.all([
@@ -335,6 +344,29 @@ export default function GroupMessages({ language }: { language: Language }) {
     }
   }
 
+  // BugPoCer 6.2.1: anyone can add a registered account to a group, so members need a way out.
+  async function leaveSelectedGroup(blockOwner: boolean) {
+    if (!address || !selected || !publicClient) return;
+    if (!window.confirm(blockOwner ? copy.leaveBlockConfirm : copy.leaveConfirm)) return;
+    setError('');
+    try {
+      setStatus(copy.saving);
+      const { request } = await publicClient.simulateContract({
+        account: address,
+        address: arcanumGroupsAddress,
+        abi: arcanumGroupsAbi,
+        functionName: 'leaveGroup',
+        args: [selected.record.id, blockOwner],
+      });
+      const nextHash = await writeContractAsync({ ...request, chainId: arcNetwork.id });
+      setHash(nextHash);
+      setStatus(copy.pending);
+    } catch (cause) {
+      setError(readableRpcError(cause, copy.failed, copy.rateLimited));
+      setStatus('');
+    }
+  }
+
   function openCreate() {
     setGroupName('');
     setMemberInput('');
@@ -414,6 +446,11 @@ export default function GroupMessages({ language }: { language: Language }) {
                   </div>
                   {address && selected.record.owner.toLowerCase() === address.toLowerCase() ? (
                     <button type="button" onClick={openMembers} className="btn-ghost h-9 px-3"><Settings2 size={15} />{copy.manage}</button>
+                  ) : canLeave ? (
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => void leaveSelectedGroup(false)} disabled={walletPending} className="btn-ghost h-9 px-3"><X size={15} />{copy.leave}</button>
+                      <button type="button" onClick={() => void leaveSelectedGroup(true)} disabled={walletPending} className="btn-ghost h-9 px-3">{copy.leaveBlock}</button>
+                    </div>
                   ) : null}
                 </div>
 
