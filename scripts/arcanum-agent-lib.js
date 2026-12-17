@@ -4,20 +4,60 @@ const { homedir } = require('node:os');
 const { dirname, resolve } = require('node:path');
 const { createPublicClient, formatEther, getAddress, http, isAddress, parseEther } = require('viem');
 
+// Addresses come from the Arcanum SDK (generated from deployments/arcMainnet.json).
+// When the SDK has not been built yet, read that manifest directly: `npm run
+// sdk:check-generated` keeps both identical.
+function loadDeployments() {
+  try {
+    const sdk = require('arcanum-chat-sdk/contracts');
+    return {
+      chainId: Number(sdk.ARC_MAINNET_CHAIN_ID),
+      rpcUrl: sdk.ARC_MAINNET_RPC_URL,
+      current: sdk.arcMainnetDeployments,
+      legacy: sdk.arcMainnetLegacyDeployments || {},
+    };
+  } catch (error) {
+    if (error && error.code !== 'MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+    const manifest = JSON.parse(readFileSync(resolve(__dirname, '..', 'deployments', 'arcMainnet.json'), 'utf8'));
+    const { chainId, network, deployer, legacy = {}, ...current } = manifest;
+    return { chainId, rpcUrl: 'https://rpc.mainnet.arc.io', current, legacy };
+  }
+}
+
+const DEPLOYMENTS = loadDeployments();
+
 const ARC = {
-  id: 5042,
+  id: DEPLOYMENTS.chainId,
   name: 'Arc',
   nativeCurrency: { name: 'USDC', symbol: 'USDC', decimals: 18 },
-  rpcUrls: { default: { http: ['https://rpc.mainnet.arc.io'] } },
+  rpcUrls: { default: { http: [DEPLOYMENTS.rpcUrl] } },
 };
 const ARC_TESTNET = ARC;
 
+const CONTRACT_KEYS = { agentsAddress: 'agents', gigBoardAddress: 'gigBoard', escrowAddress: 'escrow' };
+
 const DEFAULTS = {
-  rpcUrl: 'https://rpc.mainnet.arc.io',
-  agentsAddress: '0x2AB26Cf3216852c89BcEea8AAd16e2b96E628108',
-  gigBoardAddress: '0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A',
-  escrowAddress: '0xf9DD777185da559aDadbf298092DE7e6A050a93E',
+  rpcUrl: DEPLOYMENTS.rpcUrl,
+  agentsAddress: getAddress(DEPLOYMENTS.current.agents.address),
+  gigBoardAddress: getAddress(DEPLOYMENTS.current.gigBoard.address),
+  escrowAddress: getAddress(DEPLOYMENTS.current.escrow.address),
 };
+
+// Previous (read-only) contract addresses that are no longer the live suite.
+// The runner never writes to them, and a saved config that still points at
+// one is moved to the live address.
+const LEGACY_ADDRESSES = new Map(Object.entries(DEPLOYMENTS.legacy)
+  .filter(([key, entry]) => entry && isAddress(entry.address) && DEPLOYMENTS.current[key]
+    && getAddress(entry.address) !== getAddress(DEPLOYMENTS.current[key].address))
+  .map(([key, entry]) => [getAddress(entry.address).toLowerCase(), key]));
+
+function isLegacyAddress(address) {
+  return typeof address === 'string' && isAddress(address) && LEGACY_ADDRESSES.has(getAddress(address).toLowerCase());
+}
+
+function legacyError(field, address) {
+  return new Error(`${field} ${address} is the previous ${LEGACY_ADDRESSES.get(getAddress(address).toLowerCase())} contract, which is read-only now. Use the live address ${DEFAULTS[field]} (run \`config init\` without it).`);
+}
 
 const agentsAbi = [
   { type: 'function', name: 'getAgent', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'tuple', components: [{ name: 'agentAddress', type: 'address' }, { name: 'name', type: 'string' }, { name: 'description', type: 'string' }, { name: 'metadataURI', type: 'string' }, { name: 'registeredAt', type: 'uint256' }, { name: 'isActive', type: 'bool' }] }] },
@@ -34,18 +74,36 @@ function configPath() {
   return resolve(homedir(), '.arcanum-agent', 'config.json');
 }
 
-function readConfig(path = configPath()) {
+function upgradeLegacyConfig(value) {
+  const config = { ...value };
+  const upgraded = [];
+  for (const field of Object.keys(CONTRACT_KEYS)) {
+    if (isLegacyAddress(config[field])) {
+      upgraded.push({ field, from: getAddress(config[field]), to: DEFAULTS[field] });
+      config[field] = DEFAULTS[field];
+    }
+  }
+  return { config, upgraded };
+}
+
+function readConfig(path = configPath(), { onUpgrade } = {}) {
   if (!existsSync(path)) return { ...DEFAULTS };
+  let value;
   try {
-    const value = JSON.parse(readFileSync(path, 'utf8'));
-    return { ...DEFAULTS, ...value };
+    value = JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
     throw new Error(`Could not read Arcanum agent config at ${path}: ${error.message}`);
   }
+  const { config, upgraded } = upgradeLegacyConfig({ ...DEFAULTS, ...value });
+  if (upgraded.length && onUpgrade) onUpgrade(upgraded, path);
+  return config;
 }
 
 function writeConfig(value, path = configPath()) {
   const definedValues = Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
+  for (const field of Object.keys(CONTRACT_KEYS)) {
+    if (isLegacyAddress(definedValues[field])) throw legacyError(field, definedValues[field]);
+  }
   const config = { ...DEFAULTS, ...definedValues };
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
@@ -93,6 +151,9 @@ function toUint(value, label) {
 }
 
 function createRunner({ config = readConfig(), runCircle, client, confirm } = {}) {
+  for (const field of Object.keys(CONTRACT_KEYS)) {
+    if (isLegacyAddress(config[field])) throw legacyError(field, config[field]);
+  }
   const publicClient = client || createPublicClient({ chain: ARC, transport: http(config.rpcUrl) });
   const executeCircle = runCircle || ((args) => execFileSync('circle', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
 
@@ -118,6 +179,7 @@ function createRunner({ config = readConfig(), runCircle, client, confirm } = {}
   }
 
   async function execute({ contract, signature, params = [], value = 0n, address }) {
+    if (isLegacyAddress(contract)) throw new Error(`Refusing to write to the previous, read-only contract ${contract}.`);
     return circle([
       'wallet', 'execute', signature, ...params.map(String), '--contract', contract, '--address', address,
       '--chain', 'ARC-TESTNET', '--amount', formatEther(value), '--output', 'json',
@@ -225,4 +287,4 @@ function createRunner({ config = readConfig(), runCircle, client, confirm } = {}
   return { config, status, register, setActive, sendPublicMessage, acceptEscrow, fundEscrow };
 }
 
-module.exports = { ARC, ARC_TESTNET, DEFAULTS, configPath, readConfig, writeConfig, parseCircleJson, findWalletAddress, createRunner };
+module.exports = { ARC, ARC_TESTNET, DEFAULTS, LEGACY_ADDRESSES, isLegacyAddress, upgradeLegacyConfig, configPath, readConfig, writeConfig, parseCircleJson, findWalletAddress, createRunner };

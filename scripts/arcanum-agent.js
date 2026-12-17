@@ -37,12 +37,18 @@ async function confirmFunding(summary) {
   return answer.trim() === 'FUND';
 }
 
+function warnUpgrade(upgraded, path) {
+  for (const { field, from, to } of upgraded) {
+    console.error(`arcanum-agent: ${path} sets ${field} to the previous contract ${from}; using the live contract ${to}. Run \`config init\` to update the file.`);
+  }
+}
+
 async function main() {
   const { positionals, options } = parse(process.argv.slice(2));
   const [group, action] = positionals;
   if (!group || group === '--help' || group === 'help') return help();
   if (group === 'config') {
-    if (action === 'show') return console.log(JSON.stringify(readConfig(), null, 2));
+    if (action === 'show') return console.log(JSON.stringify(readConfig(configPath(), { onUpgrade: warnUpgrade }), null, 2));
     if (action === 'init') {
       const config = writeConfig({
         rpcUrl: option(options, 'rpc-url') || undefined,
@@ -55,7 +61,7 @@ async function main() {
     }
     throw new Error('Use config init or config show.');
   }
-  const runner = createRunner({ confirm: confirmFunding });
+  const runner = createRunner({ config: readConfig(configPath(), { onUpgrade: warnUpgrade }), confirm: confirmFunding });
   let result;
   if (group === 'status') result = await runner.status();
   else if (group === 'register') result = await runner.register({ name: option(options, 'name'), description: option(options, 'description'), metadataURI: option(options, 'metadata-uri') });
