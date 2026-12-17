@@ -68,3 +68,42 @@ describe('Legacy contract suite', function () {
     }
   });
 });
+
+describe('Testnet preview network', function () {
+  const { resolveArcanumNetwork } = loadTs('lib/network.ts');
+  const manifest = require('../deployments/arcTestnet.json');
+  const keys = ['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow'];
+  const isAddress = (value) => /^0x[0-9a-fA-F]{40}$/.test(value);
+
+  it('targets mainnet unless NEXT_PUBLIC_ARCANUM_NETWORK is exactly testnet', function () {
+    expect(resolveArcanumNetwork(undefined)).to.equal('mainnet');
+    expect(resolveArcanumNetwork('')).to.equal('mainnet');
+    expect(resolveArcanumNetwork('mainnet')).to.equal('mainnet');
+    expect(resolveArcanumNetwork('arcTestnet')).to.equal('mainnet');
+    expect(resolveArcanumNetwork(' Testnet ')).to.equal('testnet');
+  });
+
+  it('has a complete testnet manifest whose legacy section the app can read', function () {
+    expect(manifest.chainId).to.equal(5042002);
+    for (const key of keys) {
+      expect(isAddress(manifest[key].address), key).to.equal(true);
+      expect(Number.isInteger(manifest[key].blockNumber), key).to.equal(true);
+    }
+    const { selectLegacyDeployments } = loadTs('lib/legacy.ts');
+    for (const [key, entry] of Object.entries(manifest.legacy ?? {})) {
+      expect(keys, key).to.include(key);
+      expect(isAddress(entry.address), key).to.equal(true);
+    }
+    // Before the testnet redeploy the legacy section equals the live suite, so nothing is read twice.
+    const selected = selectLegacyDeployments(manifest, manifest.legacy);
+    for (const key of Object.keys(selected)) {
+      expect(selected[key].address.toLowerCase()).to.not.equal(manifest[key].address.toLowerCase());
+    }
+  });
+
+  it('never shares an address between the testnet and mainnet manifests', function () {
+    const mainnet = require('../deployments/arcMainnet.json');
+    const mainnetAddresses = new Set(keys.map((key) => mainnet[key].address.toLowerCase()));
+    for (const key of keys) expect(mainnetAddresses.has(manifest[key].address.toLowerCase()), key).to.equal(false);
+  });
+});

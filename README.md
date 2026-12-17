@@ -52,6 +52,41 @@ one-sided exit: after `DISPUTE_TIMEOUT` either party can call
   the new one with a warning (run `config init` to rewrite it), and the runner
   refuses to send a transaction to an old contract.
 
+### Testnet rehearsal
+
+`deployments/arcTestnet.json` holds the testnet suite; its `legacy` section
+archives the current testnet contracts, exactly as the mainnet manifest does.
+
+1. Deploy a new testnet suite (needs `ARCANUM_REDEPLOY=1`, because the recorded
+   contracts are archived as legacy; the deployer key stays in your shell):
+
+   ```bash
+   DEPLOYER_PRIVATE_KEY=0x... ARCANUM_REDEPLOY=1 npm run deploy:all
+   ```
+
+2. `deploy:all` rewrites `deployments/arcTestnet.json` with the new addresses
+   and keeps `legacy`. `lib/deployments.ts` reads that file, so there is no
+   address to copy by hand: commit the JSON and push.
+3. In Vercel, set `NEXT_PUBLIC_ARCANUM_NETWORK=testnet` for the Preview
+   environment only and redeploy the preview. The build then uses Arc testnet
+   (chain 5042002, `rpc.testnet.arc.io`) and shows a testnet banner. Production
+   stays on mainnet; any other value means mainnet. Swap, Bridge, Onramp and
+   Earn remain mainnet-only and are not part of the testnet test.
+4. The 30-day timeout split cannot be waited out on testnet. Open a dispute in
+   the preview, then fork testnet and split it with a moved clock (no key
+   needed, nothing is sent to testnet):
+
+   ```bash
+   npx hardhat node --fork https://rpc.testnet.arc.io
+   ```
+
+   ```bash
+   ESCROW_ID=<id> npx hardhat run scripts/e2e-timeout-split.js --network localhost
+   ```
+
+   Without `ESCROW_ID` the script deploys its own suite on a local chain and
+   runs the whole dispute and split.
+
 ## Mainnet audit and Circle Onramp
 
 All six active contracts have a mainnet manifest in `deployments/arcMainnet.json`.

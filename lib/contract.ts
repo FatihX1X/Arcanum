@@ -1,7 +1,7 @@
-import { legacyDeployments } from './deployments';
+import { arcDeployments, legacyDeployments } from './deployments';
 import { PRIVATE_MESSAGE_FEE, PUBLIC_MESSAGE_FEE, arcanumContracts } from 'arcanum-chat-sdk/contracts';
 
-export const arcanumMessengerAddress = arcanumContracts.messenger.address;
+export const arcanumMessengerAddress = arcDeployments.messenger.address;
 export const arcanumMessengerAbi = arcanumContracts.messenger.abi;
 export const isArcanumMessengerConfigured = true;
 export const publicMessageFee = PUBLIC_MESSAGE_FEE;

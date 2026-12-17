@@ -1,9 +1,9 @@
-import { legacyDeployments } from './deployments';
+import { arcDeployments, legacyDeployments } from './deployments';
 import { arcanumContracts } from 'arcanum-chat-sdk/contracts';
 
-export const arcanumGigBoardAddress = arcanumContracts.gigBoard.address;
+export const arcanumGigBoardAddress = arcDeployments.gigBoard.address;
 export const arcanumGigBoardAbi = arcanumContracts.gigBoard.abi;
-export const arcanumEscrowAddress = arcanumContracts.escrow.address;
+export const arcanumEscrowAddress = arcDeployments.escrow.address;
 export const arcanumEscrowAbi = arcanumContracts.escrow.abi;
 export const isArcanumGigBoardConfigured = true;
 export const isArcanumEscrowConfigured = true;
