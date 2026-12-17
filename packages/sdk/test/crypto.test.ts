@@ -14,6 +14,7 @@ import {
   encryptMessage,
   exportEncryptionKey,
   importEncryptionKey,
+  storedEncryptionPublicKey,
 } from '../src/crypto';
 
 const sender = '0x1111111111111111111111111111111111111111';
@@ -43,6 +44,23 @@ describe('Arcanum crypto', () => {
     configureKeyStorage(createMemoryKeyStorage());
     const restored = await importEncryptionKey(sender, backup, 'backup-passphrase');
     expect(restored.publicKey).toBe(original.publicKey);
+  });
+
+  it('reads the stored public key without the passphrase and never creates a key', async () => {
+    const storage = createMemoryKeyStorage();
+    configureKeyStorage(storage);
+    expect(storedEncryptionPublicKey(sender)).toBeNull();
+    expect(storage.getItem(`arcanum.encryptionKey.${sender}`)).toBeNull(); // reading created nothing
+
+    const created = await ensureEncryptionKeyPair(sender, 'local-passphrase');
+    expect(storedEncryptionPublicKey(sender)).toBe(created.publicKey);
+    expect(storedEncryptionPublicKey(sender.toUpperCase().replace('0X', '0x'))).toBe(created.publicKey);
+    expect(storedEncryptionPublicKey(recipient)).toBeNull();
+
+    storage.setItem(`arcanum.encryptionKey.${recipient}`, '{not json');
+    expect(storedEncryptionPublicKey(recipient)).toBeNull();
+    storage.setItem(`arcanum.encryptionKey.${recipient}`, storage.getItem(`arcanum.encryptionKey.${sender}`)!);
+    expect(storedEncryptionPublicKey(recipient)).toBeNull(); // a record copied from another address is rejected
   });
 
   it('binds escrow messages to their conversation', async () => {

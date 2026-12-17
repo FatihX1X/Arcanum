@@ -65,6 +65,12 @@ export const copy = {
       centerBody: 'Private messages require both an on-chain public key and a local encrypted private key.',
       onChain: 'On-chain public key',
       local: 'Local private key',
+
+      migrateTitle: 'Register your key on the new version',
+      migrateBody: 'Your key is registered on the previous Messenger but not on the current one. Register the key already stored in this browser so others can send you private messages again. No new key is created.',
+      migrateAction: 'Register on the new version',
+      migrateMismatch: 'The key in this browser differs from the one on the previous version. Old private messages stay readable only with that old key; import its backup first if you still have it.',
+      migrateNoLocal: 'Your key is registered on the previous Messenger but this browser has no local key. Import your key backup, then register it on the new version.',
     },
     dm: {
       title: 'Direct Messages',
@@ -227,6 +233,12 @@ export const copy = {
       centerBody: 'Private mesajlar için zincirde public key ve cihazda şifreli private key gerekir.',
       onChain: 'On-chain public key',
       local: 'Local private key',
+
+      migrateTitle: 'Anahtarını yeni sürüme kaydet',
+      migrateBody: 'Anahtarın önceki Messenger sürümünde kayıtlı ama güncel sürümde değil. Başkalarının sana yeniden özel mesaj gönderebilmesi için bu tarayıcıdaki mevcut anahtarı kaydet. Yeni anahtar üretilmez.',
+      migrateAction: 'Yeni sürüme kaydet',
+      migrateMismatch: 'Bu tarayıcıdaki anahtar eski sürümde kayıtlı anahtardan farklı. Eski özel mesajlar yalnızca o eski anahtarla okunabilir; hâlâ yedeğin varsa önce onu içe aktar.',
+      migrateNoLocal: 'Anahtarın önceki Messenger sürümünde kayıtlı ama bu tarayıcıda yerel anahtar yok. Önce anahtar yedeğini içe aktar, sonra yeni sürüme kaydet.',
     },
     dm: {
       title: 'Direkt Mesajlar',

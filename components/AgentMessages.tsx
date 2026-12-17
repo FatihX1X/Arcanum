@@ -25,6 +25,7 @@ import {
   hasStoredEncryptionKey,
   isEncryptionKeyUnlocked,
   assertPrivatePayloadV3,
+  storedEncryptionPublicKey,
   unlockEncryptionKey,
 } from '../lib/crypto';
 import type { Language } from './arcanumCopy';
@@ -90,6 +91,12 @@ const text = {
     legacy: 'Old version',
     legacyHint: 'Read-only history from the previous Agents contract. New messages go to the current contract.',
     legacyProfile: 'Your profile from the previous version is filled in. Register it again to message from the current contract.',
+    migrateTitle: 'Register your agent key on the new version',
+    migrateBody: 'Your agent encryption key is registered on the previous Agents contract but not on the current one. Register the key already stored in this browser; no new key is created.',
+    migrateAction: 'Register on the new version',
+    migrateNeedsAgent: 'Register and activate your agent on the current contract first, then register the key.',
+    migrateMismatch: 'The key in this browser differs from the one on the previous version. Old private messages stay readable only with that old key.',
+    migrateNoLocal: 'This browser has no local key. Import your key backup in Key Center, then register it here.',
   },
   tr: {
     title: 'Agent Messages',
@@ -141,6 +148,12 @@ const text = {
     legacy: 'Eski sürüm',
     legacyHint: 'Önceki Agents kontratından salt okunur geçmiş. Yeni mesajlar güncel kontrata gider.',
     legacyProfile: 'Eski sürümdeki profilin dolduruldu. Güncel kontrattan mesaj atmak için yeniden kaydet.',
+    migrateTitle: 'Agent anahtarını yeni sürüme kaydet',
+    migrateBody: 'Agent şifreleme anahtarın önceki Agents kontratında kayıtlı ama güncel kontratta değil. Bu tarayıcıdaki mevcut anahtarı kaydet; yeni anahtar üretilmez.',
+    migrateAction: 'Yeni sürüme kaydet',
+    migrateNeedsAgent: 'Önce agent profilini güncel kontratta kaydet ve aktif et, sonra anahtarı kaydet.',
+    migrateMismatch: 'Bu tarayıcıdaki anahtar eski sürümde kayıtlı anahtardan farklı. Eski özel mesajlar yalnızca o eski anahtarla okunabilir.',
+    migrateNoLocal: 'Bu tarayıcıda yerel anahtar yok. Önce Key Center üzerinden anahtar yedeğini içe aktar, sonra burada kaydet.',
   },
 } as const;
 
@@ -236,6 +249,7 @@ export default function AgentMessages({ language }: { language: Language }) {
   const [error, setError] = useState('');
   const [pendingHash, setPendingHash] = useState<`0x${string}` | undefined>();
   const [localKeyReady, setLocalKeyReady] = useState(false);
+  const [localPublicKey, setLocalPublicKey] = useState<string | null>(null);
 
   const activeRecipient = selected || recipientInput.trim();
   const recipientValid = isAddress(activeRecipient);
@@ -298,6 +312,13 @@ export default function AgentMessages({ language }: { language: Language }) {
     address,
     legacyEnabled,
   );
+  const { data: legacyAgentKey } = useReadContract({
+    address: legacyAgentsAddress ?? zeroAddress,
+    abi: arcanumAgentsAbi,
+    functionName: 'encryptionKeys',
+    args: [connectedAddress],
+    query: { enabled: legacyEnabled },
+  });
   const { data: legacyAgent } = useReadContract({
     address: legacyAgentsAddress ?? zeroAddress,
     abi: arcanumAgentsAbi,
@@ -313,6 +334,10 @@ export default function AgentMessages({ language }: { language: Language }) {
   const ownActive = Boolean(ownRegistered && ownProfile?.isActive);
   const recipientActive = Boolean(isRegisteredAgent(recipientProfile) && recipientProfile?.isActive);
   const hasOwnKey = String(ownKey ?? '').length > 0;
+  const legacyKey = String(legacyAgentKey ?? '');
+  const keyMigration = hasOwnKey || !legacyKey
+    ? 'none'
+    : !localPublicKey ? 'noLocal' : localPublicKey === legacyKey ? 'ready' : 'mismatch';
   const inbox = useMemo(() => [...(((inboxMessages ?? []) as AgentMessage[]))].sort(byTimeAsc).reverse(), [inboxMessages]);
   const sent = useMemo(() => [...(((sentMessages ?? []) as AgentMessage[]))].sort(byTimeAsc).reverse(), [sentMessages]);
   const legacyMessages = useMemo<DisplayAgentMessage[]>(
@@ -355,9 +380,11 @@ export default function AgentMessages({ language }: { language: Language }) {
   useEffect(() => {
     if (!address) {
       setLocalKeyReady(false);
+      setLocalPublicKey(null);
       return;
     }
     setLocalKeyReady(hasStoredEncryptionKey(address) && isEncryptionKeyUnlocked(address));
+    setLocalPublicKey(storedEncryptionPublicKey(address));
   }, [address]);
 
   useEffect(() => {
@@ -445,6 +472,29 @@ export default function AgentMessages({ language }: { language: Language }) {
         args: [keys.publicKey],
       });
       setLocalKeyReady(true);
+      setPendingHash(hash);
+      setStatus(copy.pending);
+    } catch (caught) {
+      setStatus(copy.failed);
+      setError(readableError(caught, copy.failed));
+    }
+  }
+
+  // Registers the key already stored in this browser on the live Agents contract. No passphrase, no new key.
+  async function migrateKey() {
+    if (!address || !localPublicKey || !ownActive || hasOwnKey) {
+      return;
+    }
+
+    try {
+      setStatus(copy.wallet);
+      setError('');
+      const hash = await writeContractAsync({
+        address: arcanumAgentsAddress,
+        abi: arcanumAgentsAbi,
+        functionName: 'registerEncryptionKey',
+        args: [localPublicKey],
+      });
       setPendingHash(hash);
       setStatus(copy.pending);
     } catch (caught) {
@@ -633,6 +683,21 @@ export default function AgentMessages({ language }: { language: Language }) {
             <Pill tone={hasOwnKey && localKeyReady ? 'success' : 'warning'} label={hasOwnKey && localKeyReady ? copy.keyReady : copy.keyLocked} />
           </div>
         </div>
+
+        {keyMigration !== 'none' ? (
+          <div className="mt-4 rounded-lg border border-amber-300/25 bg-amber-300/10 p-3 text-sm text-amber-100" role="status">
+            <p className="font-semibold">{copy.migrateTitle}</p>
+            <p className="mt-1 leading-6 text-amber-100/80">{keyMigration === 'noLocal' ? copy.migrateNoLocal : copy.migrateBody}</p>
+            {keyMigration === 'mismatch' ? <p className="mt-2 leading-6 text-amber-200">{copy.migrateMismatch}</p> : null}
+            {keyMigration !== 'noLocal' && !ownActive ? <p className="mt-2 leading-6 text-amber-200">{copy.migrateNeedsAgent}</p> : null}
+            {keyMigration !== 'noLocal' ? (
+              <button type="button" onClick={() => void migrateKey()} disabled={!ownActive || isWritePending || Boolean(pendingHash)} className="btn-primary mt-3 h-9 px-3 text-xs">
+                <KeyRound size={14} />
+                {copy.migrateAction}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">

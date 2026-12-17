@@ -5,7 +5,7 @@ import { Archive, CheckCircle2, ExternalLink, KeyRound, Loader2, Plus, RefreshCw
 import { isAddress } from 'viem';
 import { useAccount, useChainId, usePublicClient, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import { arcNetwork, transactionUrl } from '../lib/chain';
-import { arcanumMessengerAbi, arcanumMessengerAddress } from '../lib/contract';
+import { arcanumMessengerAbi, arcanumMessengerAddress, legacyMessengerAddress } from '../lib/contract';
 import {
   createGroupEncryption,
   createRandomGroupId,
@@ -66,6 +66,8 @@ const text = {
     leave: 'Leave group', leaveBlock: 'Leave and block owner',
     leaveConfirm: 'Leave this group? It disappears from your list and you can no longer post.',
     leaveBlockConfirm: 'Leave this group and block its owner? The owner will not be able to add you to any group until you unblock them.',
+    memberKeyNotMigrated: "This member's key is not registered on the new version. Ask them to open Key Center and register it again:",
+    memberKeyRequired: "A member's key is not registered on the new version. Ask every member to open Key Center and register it again.",
     legacy: 'Old version', legacyReadOnly: 'This group is on the previous contract version. Its history is read-only; create a new group to keep chatting.',
   },
   tr: {
@@ -87,6 +89,8 @@ const text = {
     leave: 'Gruptan ayrıl', leaveBlock: 'Ayrıl ve sahibini engelle',
     leaveConfirm: 'Bu gruptan ayrılmak istiyor musunuz? Grup listenizden kalkar ve artık mesaj gönderemezsiniz.',
     leaveBlockConfirm: 'Gruptan ayrılıp sahibini engellemek istiyor musunuz? Engeli kaldırana kadar bu kişi sizi hiçbir gruba ekleyemez.',
+    memberKeyNotMigrated: 'Bu üyenin anahtarı yeni sürümde kayıtlı değil. Anahtar Merkezi’nden yeniden kaydetmesini isteyin:',
+    memberKeyRequired: 'Bir üyenin anahtarı yeni sürümde kayıtlı değil. Her üyeden Anahtar Merkezi’nden anahtarını yeniden kaydetmesini isteyin.',
     legacy: 'Eski sürüm', legacyReadOnly: 'Bu grup önceki kontrat sürümünde. Geçmişi salt okunurdur; sohbete devam etmek için yeni bir grup oluşturun.',
   },
 } as const;
@@ -283,7 +287,18 @@ export default function GroupMessages({ language }: { language: Language }) {
         functionName: 'encryptionKeys',
         args: [member],
       }), { retries: 4, baseDelayMs: 750 }) as string;
-      if (!publicKey) throw new Error(`${copy.keyMissing} ${short(member)}`);
+      if (!publicKey) {
+        // The Groups contract checks keys on the live Messenger (MEMBER_KEY_REQUIRED). A key that exists only on
+        // the previous Messenger means the member has not re-registered after the redeploy.
+        const legacyMessenger = legacyMessengerAddress;
+        const legacyKey = legacyMessenger ? await withRpcRetry(() => publicClient.readContract({
+          address: legacyMessenger,
+          abi: arcanumMessengerAbi,
+          functionName: 'encryptionKeys',
+          args: [member],
+        })).catch(() => '') as string : '';
+        throw new Error(legacyKey ? `${copy.memberKeyNotMigrated} ${member}` : `${copy.keyMissing} ${short(member)}`);
+      }
       keys.push({ address: member, publicKey });
     }
     return keys;
@@ -326,7 +341,11 @@ export default function GroupMessages({ language }: { language: Language }) {
       setStatus(copy.pending);
     } catch (cause) {
       const value = readableRpcError(cause, copy.failed, copy.rateLimited);
-      setError(value.includes('LOCAL_KEY') || value.includes('NO_LOCAL_KEY') ? copy.unlock : value);
+      setError(
+        value.includes('MEMBER_KEY_REQUIRED') ? copy.memberKeyRequired
+          : value.includes('LOCAL_KEY') || value.includes('NO_LOCAL_KEY') ? copy.unlock
+            : value,
+      );
       setStatus('');
     }
   }

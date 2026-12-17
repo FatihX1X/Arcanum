@@ -56,6 +56,7 @@ import {
   importEncryptionKey,
   isEncryptionKeyUnlocked,
   assertPrivatePayloadV3,
+  storedEncryptionPublicKey,
   unlockEncryptionKey,
 } from '../lib/crypto';
 import AgentMessages from './AgentMessages';
@@ -104,6 +105,8 @@ const ArcanumHistory = dynamic(() => import('./ArcanumHistory'), {
 
 type PrivacyMode = 'private' | 'public';
 type KeyModalMode = 'unlock' | 'register' | 'export' | 'import' | null;
+/** Key registered on the previous Messenger but not on the live one: none, ready (same key in this browser), mismatch, noLocal. */
+type KeyMigration = 'none' | 'ready' | 'mismatch' | 'noLocal';
 type TransactionStep = 'idle' | 'preparing' | 'wallet' | 'pending' | 'success' | 'error';
 type EthereumProvider = {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -213,6 +216,7 @@ export default function WalletConnect() {
   const [autoSwitchedFor, setAutoSwitchedFor] = useState('');
   const [localKeyStored, setLocalKeyStored] = useState(false);
   const [localKeyUnlocked, setLocalKeyUnlocked] = useState(false);
+  const [localPublicKey, setLocalPublicKey] = useState<string | null>(null);
   const [keyModalMode, setKeyModalMode] = useState<KeyModalMode>(null);
   const [keyModalPassphrase, setKeyModalPassphrase] = useState('');
   const [keyModalFile, setKeyModalFile] = useState<File | null>(null);
@@ -242,6 +246,14 @@ export default function WalletConnect() {
     functionName: 'encryptionKeys',
     args: [recipientValid ? (activeRecipient as `0x${string}`) : zeroAddress],
     query: { enabled: messageReadsEnabled && isConnected && isCorrectChain && isArcanumMessengerConfigured && privacy === 'private' && recipientValid },
+  });
+
+  const { data: legacyOwnKey } = useReadContract({
+    address: legacyMessengerAddress ?? zeroAddress,
+    abi: arcanumMessengerAbi,
+    functionName: 'encryptionKeys',
+    args: [connectedAddress],
+    query: { enabled: isConnected && isCorrectChain && Boolean(legacyMessengerAddress) },
   });
 
   // Paged reads: the unpaginated getInbox/getOutbox can be pushed past RPC gas limits by spam (BugPoCer 6.2.2).
@@ -283,6 +295,14 @@ export default function WalletConnect() {
   const activeConversation = conversations.find((conversation) => conversation.address.toLowerCase() === activeRecipient.toLowerCase());
   const activeMessages = activeConversation?.messages ?? [];
   const hasOwnKey = String(ownKey ?? '').length > 0;
+  const legacyKey = String(legacyOwnKey ?? '');
+  const keyMigration: KeyMigration = hasOwnKey || !legacyKey
+    ? 'none'
+    : !localPublicKey ? 'noLocal' : localPublicKey === legacyKey ? 'ready' : 'mismatch';
+  // Key Center opens where the user can act: import a backup first when the old key is not in this browser.
+  const keyCenterMode: Exclude<KeyModalMode, null> = hasOwnKey
+    ? (localKeyStored ? 'unlock' : 'import')
+    : keyMigration === 'noLocal' ? 'import' : 'register';
   const privateRecipientMissing = privacy === 'private' && recipientValid && !recipientKey;
   const canSend =
     isConnected &&
@@ -300,11 +320,13 @@ export default function WalletConnect() {
     if (!address) {
       setLocalKeyStored(false);
       setLocalKeyUnlocked(false);
+      setLocalPublicKey(null);
       return;
     }
 
     setLocalKeyStored(hasStoredEncryptionKey(address));
     setLocalKeyUnlocked(isEncryptionKeyUnlocked(address));
+    setLocalPublicKey(storedEncryptionPublicKey(address));
   }, [address]);
 
   const switchToArc = useCallback(async () => {
@@ -500,7 +522,8 @@ export default function WalletConnect() {
       if (keyModalMode === 'import' && keyModalFile) {
         const imported = await importEncryptionKey(address, await keyModalFile.text(), keyModalPassphrase);
         const latestOwnKey = await refetchOwnKey();
-        const chainKey = String(latestOwnKey.data ?? ownKey ?? '');
+        // Before the key is re-registered, compare the backup with the key on the previous Messenger.
+        const chainKey = String(latestOwnKey.data ?? ownKey ?? '') || legacyKey;
         const matchesOnChain = !chainKey || chainKey === imported.publicKey;
         refreshLocalKeyStatus();
         setTxStep(matchesOnChain ? 'success' : 'error');
@@ -523,6 +546,34 @@ export default function WalletConnect() {
       setFlowError(readableError(error, t));
     } finally {
       setKeyActionPending(false);
+    }
+  }
+
+  // Registers the key already stored in this browser on the live Messenger. No passphrase, no new key.
+  async function migrateKey() {
+    if (!address || !localPublicKey || hasOwnKey || keyActionPending || isWritePending) {
+      return;
+    }
+
+    try {
+      setFlowError('');
+      setTxStep('wallet');
+      setStatus(t.status.wallet);
+      const hash = await writeContractAsync({
+        address: arcanumMessengerAddress,
+        abi: arcanumMessengerAbi,
+        functionName: 'registerEncryptionKey',
+        args: [localPublicKey],
+      });
+      setPendingHash(hash);
+      setLastHash(hash);
+      setTxStep('pending');
+      setStatus(t.status.keyPending);
+      setKeyModalMode(null);
+    } catch (error) {
+      setTxStep('error');
+      setStatus(t.status.keyFailed);
+      setFlowError(readableError(error, t));
     }
   }
 
@@ -640,12 +691,16 @@ export default function WalletConnect() {
             hasLocalKey={localKeyStored}
             localUnlocked={localKeyUnlocked}
             onView={chooseView}
-            onKeyCenter={() => openKeyModal(hasOwnKey ? (localKeyStored ? 'unlock' : 'import') : 'register')}
+            onKeyCenter={() => openKeyModal(keyCenterMode)}
           />
         </div>
       ) : null}
 
       <TransactionTimeline t={t} step={txStep} status={status} errors={errors} txUrl={txUrl} />
+
+      {view === 'dm' && keyMigration !== 'none' ? (
+        <KeyMigrationNotice t={t} state={keyMigration} pending={isWritePending || Boolean(pendingHash)} onMigrate={() => void migrateKey()} onImport={() => openKeyModal('import')} />
+      ) : null}
 
       {!isArcanumMessengerConfigured ? <Empty title={t.common.unavailable} body={arcanumMessengerAddress} /> : null}
 
@@ -663,7 +718,7 @@ export default function WalletConnect() {
             hasLocalKey={localKeyStored}
             localUnlocked={localKeyUnlocked}
             onView={chooseView}
-            onKeyCenter={() => openKeyModal(hasOwnKey ? (localKeyStored ? 'unlock' : 'import') : 'register')}
+            onKeyCenter={() => openKeyModal(keyCenterMode)}
           />
         </div>
 
@@ -725,7 +780,7 @@ export default function WalletConnect() {
           </BridgeErrorBoundary>
         ) : null}
 
-        {view === 'escrow' ? <ArcanumEscrow language={language} onOpenKeyCenter={() => openKeyModal(hasOwnKey ? (localKeyStored ? 'unlock' : 'import') : 'register')} /> : null}
+        {view === 'escrow' ? <ArcanumEscrow language={language} onOpenKeyCenter={() => openKeyModal(keyCenterMode)} /> : null}
 
         {view === 'history' ? <ArcanumHistory language={language} /> : null}
 
@@ -741,7 +796,9 @@ export default function WalletConnect() {
         hasOwnKey={hasOwnKey}
         hasLocalKey={localKeyStored}
         localUnlocked={localKeyUnlocked}
+        keyMigration={keyMigration}
         pending={keyActionPending || isWritePending}
+        onMigrate={() => void migrateKey()}
         onClose={closeKeyModal}
         onPassphrase={setKeyModalPassphrase}
         onFile={setKeyModalFile}
@@ -1250,7 +1307,9 @@ function KeyCenterModal({
   hasOwnKey,
   hasLocalKey,
   localUnlocked,
+  keyMigration,
   pending,
+  onMigrate,
   onClose,
   onPassphrase,
   onFile,
@@ -1264,7 +1323,9 @@ function KeyCenterModal({
   hasOwnKey: boolean;
   hasLocalKey: boolean;
   localUnlocked: boolean;
+  keyMigration: KeyMigration;
   pending: boolean;
+  onMigrate: () => void;
   onClose: () => void;
   onPassphrase: (value: string) => void;
   onFile: (file: File | null) => void;
@@ -1298,6 +1359,10 @@ function KeyCenterModal({
             <X size={16} />
           </button>
         </div>
+
+        {keyMigration !== 'none' ? (
+          <KeyMigrationNotice t={t} state={keyMigration} pending={pending} onMigrate={onMigrate} onImport={() => onMode('import')} />
+        ) : null}
 
         <div className="mt-5 grid gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-sm">
           <div className="flex items-center justify-between gap-3">
@@ -1353,6 +1418,46 @@ function KeyCenterModal({
         </div>
       </form>
     </Modal>
+  );
+}
+
+function KeyMigrationNotice({
+  t,
+  state,
+  pending,
+  onMigrate,
+  onImport,
+}: {
+  t: (typeof copy)[Language];
+  state: Exclude<KeyMigration, 'none'>;
+  pending: boolean;
+  onMigrate: () => void;
+  onImport: () => void;
+}) {
+  return (
+    <div className="mt-4 rounded-lg border border-amber-300/25 bg-amber-300/10 p-3 text-sm text-amber-100" role="status">
+      <div className="flex items-start gap-2">
+        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-200" />
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold text-amber-100">{t.key.migrateTitle}</p>
+          <p className="mt-1 leading-6 text-amber-100/80">{state === 'noLocal' ? t.key.migrateNoLocal : t.key.migrateBody}</p>
+          {state === 'mismatch' ? <p className="mt-2 leading-6 text-amber-200">{t.key.migrateMismatch}</p> : null}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {state === 'noLocal' ? (
+              <button type="button" onClick={onImport} disabled={pending} className="btn-ghost h-9 px-3 text-xs">
+                <Upload size={14} />
+                {t.key.import}
+              </button>
+            ) : (
+              <button type="button" onClick={onMigrate} disabled={pending} className="btn-primary h-9 px-3 text-xs">
+                <KeyRound size={14} />
+                {t.key.migrateAction}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
