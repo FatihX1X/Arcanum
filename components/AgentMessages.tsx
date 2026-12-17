@@ -5,6 +5,7 @@ import { CreditCard, KeyRound, Lock, Plus, RefreshCw, Search, Send, Shield, User
 import { formatEther, isAddress, parseEther, zeroAddress } from 'viem';
 import { useAccount, useChainId, useReadContract, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import { arcNetwork, transactionUrl } from '../lib/chain';
+import { useRecentMailbox } from '../lib/pagedReads';
 import {
   agentMessageFeeLabel,
   arcanumAgentsAbi,
@@ -271,21 +272,14 @@ export default function AgentMessages({ language }: { language: Language }) {
     query: { enabled: isConnected && isCorrectChain && isArcanumAgentsConfigured && privacy === 'private' && recipientValid },
   });
 
-  const { data: inboxMessages, refetch: refetchInbox, isFetching: inboxFetching } = useReadContract({
-    address: arcanumAgentsAddress,
-    abi: arcanumAgentsAbi,
-    functionName: 'getInbox',
-    args: [connectedAddress],
-    query: { enabled: isConnected && isCorrectChain && isArcanumAgentsConfigured && isRegisteredAgent(ownAgent as Agent) },
-  });
-
-  const { data: sentMessages, refetch: refetchSent, isFetching: sentFetching } = useReadContract({
-    address: arcanumAgentsAddress,
-    abi: arcanumAgentsAbi,
-    functionName: 'getOutbox',
-    args: [connectedAddress],
-    query: { enabled: isConnected && isCorrectChain && isArcanumAgentsConfigured && isRegisteredAgent(ownAgent as Agent) },
-  });
+  // Paged reads: the unpaginated getInbox/getOutbox can be pushed past RPC gas limits by spam (BugPoCer 6.2.2).
+  const mailbox = useRecentMailbox<AgentMessage>(
+    { address: arcanumAgentsAddress, abi: arcanumAgentsAbi },
+    address,
+    isConnected && isCorrectChain && isArcanumAgentsConfigured && isRegisteredAgent(ownAgent as Agent),
+  );
+  const { data: inboxMessages, refetch: refetchInbox, isFetching: inboxFetching } = mailbox.inbox;
+  const { data: sentMessages, refetch: refetchSent, isFetching: sentFetching } = mailbox.outbox;
 
   const receipt = useWaitForTransactionReceipt({ hash: pendingHash, query: { enabled: Boolean(pendingHash) } });
   const ownProfile = ownAgent as Agent | undefined;

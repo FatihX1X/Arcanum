@@ -208,6 +208,99 @@ describe('ArcanumGroups', function () {
     await expect(groups.getGroupsPage(member.address, 0, 101)).to.be.revertedWith('PAGE_TOO_LARGE');
   });
 
+  // BugPoCer 6.2.1: forced membership must be escapable.
+  it('lets a member leave a group, dropping it from their list and from the member set', async function () {
+    const fixture = await deployFixture();
+    const { groups, owner, member, other, groupId, fee } = fixture;
+    await groups.connect(owner).createGroup(
+      groupId,
+      [owner.address, member.address, other.address],
+      'metadata',
+      ['a', 'b', 'c'],
+    );
+    const secondId = ethers.concat([owner.address, ethers.zeroPadValue('0x02', 12)]);
+    await groups.connect(owner).createGroup(secondId, [owner.address, member.address], 'metadata', ['a', 'b']);
+    expect(await groups.getGroupsFor(member.address)).to.deep.equal([groupId, secondId]);
+
+    await expect(groups.connect(member).leaveGroup(groupId, false))
+      .to.emit(groups, 'GroupMemberLeft').withArgs(groupId, member.address, 1);
+
+    expect(await groups.isCurrentMember(groupId, member.address)).to.equal(false);
+    expect([...(await groups.getMembers(groupId))]).to.have.members([owner.address, other.address]);
+    expect(await groups.getGroupsFor(member.address)).to.deep.equal([secondId]);
+    expect(await groups.groupCountFor(member.address)).to.equal(1);
+    await expect(groups.connect(member).sendGroupMessage(groupId, 1, 'ciphertext', { value: fee }))
+      .to.be.revertedWith('GROUP_MEMBER_REQUIRED');
+    await expect(groups.connect(member).leaveGroup(groupId, false)).to.be.revertedWith('GROUP_MEMBER_REQUIRED');
+
+    // The owner can still rotate the remaining members, and can re-add the member if not blocked.
+    await groups.connect(owner).updateMembers(groupId, [owner.address, other.address, member.address], 'metadata-2', ['a', 'c', 'b']);
+    expect(await groups.isCurrentMember(groupId, member.address)).to.equal(true);
+    expect(await groups.groupCountFor(member.address)).to.equal(2);
+  });
+
+  it('rejects leaving for the owner, outsiders and unknown groups', async function () {
+    const fixture = await deployFixture();
+    const { groups, owner, outsider, groupId } = fixture;
+    await createDefaultGroup(fixture);
+    await expect(groups.connect(owner).leaveGroup(groupId, false)).to.be.revertedWith('OWNER_CANNOT_LEAVE');
+    await expect(groups.connect(outsider).leaveGroup(groupId, false)).to.be.revertedWith('GROUP_MEMBER_REQUIRED');
+    await expect(groups.connect(outsider).leaveGroup(ethers.ZeroHash, false)).to.be.revertedWith('GROUP_NOT_FOUND');
+  });
+
+  it('lets a removed member drop a stale group from their list', async function () {
+    const fixture = await deployFixture();
+    const { groups, owner, member, other, groupId } = fixture;
+    await createDefaultGroup(fixture);
+    await groups.connect(owner).updateMembers(groupId, [owner.address, other.address], 'metadata-2', ['a', 'c']);
+    expect(await groups.groupCountFor(member.address)).to.equal(1);
+    await groups.connect(member).leaveGroup(groupId, false);
+    expect(await groups.groupCountFor(member.address)).to.equal(0);
+    expect(await groups.getMembers(groupId)).to.deep.equal([owner.address, other.address]);
+  });
+
+  it('stops a blocked owner from adding the account to any group', async function () {
+    const fixture = await deployFixture();
+    const { groups, owner, member, other, groupId } = fixture;
+    await createDefaultGroup(fixture);
+
+    await expect(groups.connect(member).leaveGroup(groupId, true))
+      .to.emit(groups, 'GroupOwnerBlocked').withArgs(member.address, owner.address, true);
+    expect(await groups.blockedGroupOwners(member.address, owner.address)).to.equal(true);
+
+    const newId = ethers.concat([owner.address, ethers.zeroPadValue('0x07', 12)]);
+    await expect(groups.connect(owner).createGroup(newId, [owner.address, member.address], 'metadata', ['a', 'b']))
+      .to.be.revertedWith('MEMBER_BLOCKED_OWNER');
+    await expect(groups.connect(owner).updateMembers(groupId, [owner.address, member.address], 'metadata', ['a', 'b']))
+      .to.be.revertedWith('MEMBER_BLOCKED_OWNER');
+
+    // Other owners are unaffected, and the block can be lifted.
+    const otherId = ethers.concat([other.address, ethers.zeroPadValue('0x01', 12)]);
+    await groups.connect(other).createGroup(otherId, [other.address, member.address], 'metadata', ['c', 'b']);
+    await expect(groups.connect(member).setGroupOwnerBlocked(owner.address, false))
+      .to.emit(groups, 'GroupOwnerBlocked').withArgs(member.address, owner.address, false);
+    await groups.connect(owner).createGroup(newId, [owner.address, member.address], 'metadata', ['a', 'b']);
+    await expect(groups.connect(member).setGroupOwnerBlocked(member.address, true)).to.be.revertedWith('INVALID_OWNER');
+    await expect(groups.connect(member).setGroupOwnerBlocked(ethers.ZeroAddress, true)).to.be.revertedWith('INVALID_OWNER');
+  });
+
+  it('keeps group list positions consistent across several leaves', async function () {
+    const fixture = await deployFixture();
+    const { groups, owner, member } = fixture;
+    const ids = [];
+    for (let i = 1; i <= 4; i += 1) {
+      const id = ethers.concat([owner.address, ethers.zeroPadValue(ethers.toBeHex(i), 12)]);
+      ids.push(id);
+      await groups.connect(owner).createGroup(id, [owner.address, member.address], 'metadata', ['a', 'b']);
+    }
+    await groups.connect(member).leaveGroup(ids[0], false);
+    await groups.connect(member).leaveGroup(ids[2], false);
+    await groups.connect(member).leaveGroup(ids[3], false);
+    expect(await groups.getGroupsFor(member.address)).to.deep.equal([ids[1]]);
+    await groups.connect(member).leaveGroup(ids[1], false);
+    expect(await groups.groupCountFor(member.address)).to.equal(0);
+  });
+
   it('rotates the fee wallet in two steps and moves claim rights', async function () {
     const { groups, owner, outsider } = await deployFixture();
     const feeClaimer = await impersonateFeeClaimer();

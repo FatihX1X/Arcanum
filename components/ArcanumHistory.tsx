@@ -47,6 +47,7 @@ import {
   type MessageHistoryItem,
   type SwapHistoryItem,
 } from '@/lib/history';
+import { readRecentMailbox } from '@/lib/pagedReads';
 import { readableRpcError, withRpcRetry } from '@/lib/rpc';
 
 type Language = 'en' | 'tr';
@@ -249,13 +250,12 @@ function normalizeMessages(
 }
 
 async function loadMessages(client: PublicClient, account: `0x${string}`) {
-  const [directInbox, directOutbox, agentInbox, agentOutbox] = await Promise.all([
-    withRpcRetry(() => client.readContract({ address: arcanumMessengerAddress, abi: arcanumMessengerAbi, functionName: 'getInbox', args: [account] })),
-    withRpcRetry(() => client.readContract({ address: arcanumMessengerAddress, abi: arcanumMessengerAbi, functionName: 'getOutbox', args: [account] })),
-    withRpcRetry(() => client.readContract({ address: arcanumAgentsAddress, abi: arcanumAgentsAbi, functionName: 'getInbox', args: [account] })),
-    withRpcRetry(() => client.readContract({ address: arcanumAgentsAddress, abi: arcanumAgentsAbi, functionName: 'getOutbox', args: [account] })),
+  // Paged reads only: the unpaginated getInbox/getOutbox can be pushed past RPC gas limits by spam (BugPoCer 6.2.2).
+  const [direct, agent] = await Promise.all([
+    readRecentMailbox<ChainMessage>(client, { address: arcanumMessengerAddress, abi: arcanumMessengerAbi }, account),
+    readRecentMailbox<AgentMessage>(client, { address: arcanumAgentsAddress, abi: arcanumAgentsAbi }, account),
   ]);
-  return normalizeMessages(directInbox, directOutbox, agentInbox, agentOutbox);
+  return normalizeMessages(direct.inbox, direct.outbox, agent.inbox, agent.outbox);
 }
 
 async function loadBulk(client: PublicClient, account: `0x${string}`): Promise<BulkHistoryItem[]> {

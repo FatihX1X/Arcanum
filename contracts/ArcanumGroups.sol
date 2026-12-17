@@ -8,6 +8,8 @@ interface IArcanumEncryptionKeyRegistry {
 /// @dev Review notes (see OLYMPIX_SUBMISSION.md):
 ///  - F-04 group ids are bound to their creator: the first 20 bytes of the id must be the creator address (the other 12 bytes are a salt).
 ///  - F-05 any account can still be added to a group by its creator (if a key is registered); use getGroupsPage/groupCountFor instead of the unbounded getGroupsFor.
+///  - BugPoCer 6.2.1 a member can leave a group (leaveGroup), which also drops it from their group list, and can block
+///    a group owner (setGroupOwnerBlocked) so that owner can no longer add them to any group.
 ///  - F-08 the initial fee wallet is a constant, but it can be rotated with proposeFeeClaimWallet/acceptFeeClaimWallet.
 contract ArcanumGroups {
     uint256 public constant GROUP_MESSAGE_FEE = 0.05 ether;
@@ -41,6 +43,10 @@ contract ArcanumGroups {
     mapping(bytes32 => mapping(address => bool)) private currentMembers;
     mapping(bytes32 => mapping(address => bool)) private knownMembers;
     mapping(address => bytes32[]) private userGroups;
+    /// 1-based position of a group id in userGroups[account]; 0 when absent.
+    mapping(address => mapping(bytes32 => uint256)) private userGroupIndex;
+    /// account => group owner => blocked. A blocked owner cannot add the account to any group.
+    mapping(address => mapping(address => bool)) public blockedGroupOwners;
     mapping(bytes32 => mapping(uint64 => mapping(address => string))) private keyEnvelopes;
     mapping(bytes32 => GroupMessage[]) private groupMessages;
     mapping(address => bool) public feeClaimWhitelist;
@@ -57,6 +63,8 @@ contract ArcanumGroups {
         address sender,
         uint64 timestamp
     );
+    event GroupMemberLeft(bytes32 indexed groupId, address indexed member, uint64 indexed epoch);
+    event GroupOwnerBlocked(address indexed account, address indexed owner, bool blocked);
     event FeePaid(address indexed sender, bytes32 indexed groupId, uint256 indexed messageId, uint256 amount);
     event FeesClaimed(address indexed claimer, uint256 amount);
     event FeeClaimWalletProposed(address indexed currentWallet, address indexed pendingWallet);
@@ -161,6 +169,35 @@ contract ArcanumGroups {
         return id;
     }
 
+    /// A member other than the owner leaves a group and removes it from their group list (BugPoCer 6.2.1).
+    /// Also works for a former member who was removed but still has the group listed.
+    /// The leaver still holds the current epoch key: the owner should call updateMembers to rotate it.
+    /// With blockOwner, the group owner can no longer add the caller to any group.
+    function leaveGroup(bytes32 groupId, bool blockOwner) external {
+        Group storage group = groups[groupId];
+        require(group.owner != address(0), "GROUP_NOT_FOUND");
+        require(msg.sender != group.owner, "OWNER_CANNOT_LEAVE");
+        require(knownMembers[groupId][msg.sender], "GROUP_MEMBER_REQUIRED");
+
+        if (currentMembers[groupId][msg.sender]) {
+            currentMembers[groupId][msg.sender] = false;
+            _removeGroupMember(groupId, msg.sender);
+        }
+        knownMembers[groupId][msg.sender] = false;
+        _removeUserGroup(msg.sender, groupId);
+
+        emit GroupMemberLeft(groupId, msg.sender, group.currentEpoch);
+        if (blockOwner) {
+            _setGroupOwnerBlocked(group.owner, true);
+        }
+    }
+
+    /// Blocks or unblocks a group owner from adding the caller to groups (BugPoCer 6.2.1).
+    function setGroupOwnerBlocked(address owner, bool blocked) external {
+        require(owner != address(0) && owner != msg.sender, "INVALID_OWNER");
+        _setGroupOwnerBlocked(owner, blocked);
+    }
+
     function getGroup(bytes32 groupId) external view returns (Group memory) {
         return groups[groupId];
     }
@@ -261,6 +298,35 @@ contract ArcanumGroups {
         require(sent, "CLAIM_FAILED");
     }
 
+    function _setGroupOwnerBlocked(address owner, bool blocked) private {
+        blockedGroupOwners[msg.sender][owner] = blocked;
+        emit GroupOwnerBlocked(msg.sender, owner, blocked);
+    }
+
+    /// groupMembers is capped at MAX_MEMBERS, so this loop is bounded.
+    function _removeGroupMember(bytes32 groupId, address member) private {
+        address[] storage members = groupMembers[groupId];
+        uint256 last = members.length - 1;
+        for (uint256 i = 0; i <= last; i++) {
+            if (members[i] == member) {
+                members[i] = members[last];
+                members.pop();
+                return;
+            }
+        }
+    }
+
+    function _removeUserGroup(address account, bytes32 groupId) private {
+        uint256 position = userGroupIndex[account][groupId];
+        if (position == 0) return;
+        bytes32[] storage ids = userGroups[account];
+        bytes32 lastId = ids[ids.length - 1];
+        ids[position - 1] = lastId;
+        userGroupIndex[account][lastId] = position;
+        ids.pop();
+        delete userGroupIndex[account][groupId];
+    }
+
     function _validateGroupInput(
         address[] calldata members,
         string calldata encryptedMetadata,
@@ -286,6 +352,7 @@ contract ArcanumGroups {
             address member = members[i];
             require(member != address(0), "MEMBER_REQUIRED");
             require(!currentMembers[groupId][member], "DUPLICATE_MEMBER");
+            require(!blockedGroupOwners[member][owner], "MEMBER_BLOCKED_OWNER");
             require(bytes(registry.encryptionKeys(member)).length > 0, "MEMBER_KEY_REQUIRED");
             require(bytes(envelopes[i]).length > 0, "KEY_ENVELOPE_REQUIRED");
             require(bytes(envelopes[i]).length <= MAX_ENVELOPE_BYTES, "KEY_ENVELOPE_TOO_LARGE");
@@ -297,6 +364,7 @@ contract ArcanumGroups {
             if (!knownMembers[groupId][member]) {
                 knownMembers[groupId][member] = true;
                 userGroups[member].push(groupId);
+                userGroupIndex[member][groupId] = userGroups[member].length;
             }
             if (member == owner) {
                 ownerIncluded = true;
