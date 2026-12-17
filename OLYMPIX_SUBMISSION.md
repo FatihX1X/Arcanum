@@ -23,7 +23,7 @@
 
 Contracts (all need a redeploy to take effect on mainnet):
 
-1. **Escrow, disputes (F-01):** new `agreeSettlement(escrowId, releaseToProvider)`: when both parties pick the same outcome on a disputed escrow it settles with no arbiter. New `proposeArbiter(escrowId, newArbiter)`: after `ARBITER_GRACE_PERIOD` (14 days) of a dispute, both parties naming the same new arbiter replaces the arbiter. `getEscrowsFor` now lists the escrow for the new arbiter.
+1. **Escrow, disputes (F-01):** new `agreeSettlement(escrowId, releaseToProvider)`: when both parties pick the same outcome on a disputed escrow it settles with no arbiter. New `proposeArbiter(escrowId, newArbiter)`: after `ARBITER_GRACE_PERIOD` (14 days) of a dispute, both parties naming the same new arbiter replaces the arbiter. `getEscrowsFor` now lists the escrow for the new arbiter. New `claimTimeoutSplit(escrowId)` (added after the review, see F-01): once a dispute is `DISPUTE_TIMEOUT` (30 days) old, the payer or the provider alone can end it. The amount is split, `provider = amount / 2` and `payer = amount - provider` (the odd unit goes to the payer); both shares go through the same gas-capped payout, and a failed share is credited to `pendingWithdrawals`. The escrow ends in the new status `Split` (enum value 4, appended so the existing values keep their numbers), event `DisputeTimedOut(escrowId, payerAmount, providerAmount)`. Replacing the arbiter resets `disputeOpenedAt`, so both the grace period and the timeout start again. Until someone calls the split, the arbiter can still resolve and the parties can still agree. The GigBoard closes the gig for `Split`, and `markEscrowFinalized` now rejects any final status other than Released, Refunded or Split (`INVALID_ESCROW_STATUS`).
 2. **Escrow, payouts (F-02, F-31):** a payout is tried once with a 100,000 gas cap and no return data copied. If it fails, the amount is credited to the beneficiary (`pendingWithdrawals`, event `PayoutCredited`) and settlement still completes. The beneficiary pulls it with `withdraw()` or `withdrawTo(address)`. Before, a rejecting recipient made the whole settlement revert with `PAYOUT_FAILED`.
 3. **Escrow, validation (F-27, F-29):** the arbiter cannot be the escrow or the board (also checked at funding time); the constructor requires the board address to have code. Revert reasons: `INVALID_ARBITER`, `GIG_BOARD_NOT_CONTRACT`.
 4. **GigBoard (F-10, F-11):** `configureEscrow` now requires a contract whose `GIG_BOARD()` is this board (`ESCROW_NOT_CONTRACT`, `ESCROW_BOARD_MISMATCH`). A proposal's arbiter cannot be the board or the configured escrow (`ARBITER_INVALID`).
@@ -46,7 +46,7 @@ Severity is my reconciliation of the reviewers' ratings (they differed for F-01 
 
 | ID | Severity | Source | Title | File and line | Status | Fix, or why it is open |
 | --- | --- | --- | --- | --- | --- | --- |
-| F-01 | High | review | Disputed escrow funds stay locked if the arbiter never acts; the deadline is never enforced | contracts/ArcanumEscrow.sol:188-290 | Open | Mitigated: parties can settle by agreement (`agreeSettlement`) or jointly replace the arbiter after 14 days (`proposeArbiter`). Remaining gap: if the arbiter is gone and one party refuses both, funds stay locked. Closing it needs a one-sided fallback (for example a split after N days), which is a policy decision for you |
+| F-01 | High | review | Disputed escrow funds stay locked if the arbiter never acts; the deadline is never enforced | contracts/ArcanumEscrow.sol:193-305; contracts/ArcanumGigBoard.sol:275-288 | Fixed | Parties can settle by agreement (`agreeSettlement`) or jointly replace the arbiter after 14 days (`proposeArbiter`). If nobody settles within `DISPUTE_TIMEOUT` (30 days from the dispute, restarted when the arbiter is replaced), either party alone can call `claimTimeoutSplit`: half to the provider, the rest (odd unit included) to the payer, each share credited if its transfer fails. One party can no longer lock the funds. The arbiter and the agreement path keep working until the split is called. The `deadline` of a Locked escrow stays informational (unchanged, owner's decision) |
 | F-02 | High | review | A payout recipient that rejects native value (or is restricted on Arc) blocks release, refund and dispute resolution | contracts/ArcanumEscrow.sol:168-230, 355-370 | Fixed | Failed payouts are credited to the beneficiary and pulled with `withdraw`/`withdrawTo` |
 | F-03 | Medium | review | One rejecting or restricted recipient reverts the entire bulk batch | contracts/ArcanumBulkSender.sol:21-48 | Accepted risk | Atomic batches are intended and covered by existing tests; funds return to the sender and the batch can be retried without that recipient |
 | F-04 | Medium | review | Group IDs are caller-chosen, so a copied pending ID can be reserved first and the creator's transaction reverts | contracts/ArcanumGroups.sol:85-110 | Fixed | The id must start with the creator address; a copied id is rejected for anyone else |
@@ -97,11 +97,11 @@ forge test --root . --contracts contracts --out /tmp/fout --cache-path /tmp/fcac
 - Hardhat: 114 passing, 0 failing (whole repository suite).
 - SDK unit tests: 13 passed. `tsc --noEmit` and `eslint --max-warnings=0` clean.
 
-Every finding F-01 to F-31 has at least one test named `test_Fxx_...`. Tests for findings that are still open assert the behavior as it is today (for example that the escrow deadline never moves funds), so they need updating when you resolve those findings. `test_F07` needs `--ffi` (it runs `grep` on the contract files).
+Every finding F-01 to F-31 has at least one test named `test_Fxx_...`. Tests for findings that are still open assert the behavior as it is today, so they need updating when you resolve those findings. `test_F01_deadlineIsInformationalAndNeverMovesFunds` still holds after the F-01 fix: only a disputed escrow can time out. `test_F07` needs `--ffi` (it runs `grep` on the contract files).
 
 | Finding | Tests | Test names |
 | --- | --- | --- |
-| F-01 | 5 | `test_F01_agreementIsOnlyPossibleWhileDisputed`, `test_F01_arbiterCanResolveEitherWay`, `test_F01_deadlineIsInformationalAndNeverMovesFunds`, `test_F01_partiesCanJointlyReplaceAnInactiveArbiterAfterTheGracePeriod`, `test_F01_partiesCanSettleADisputeByAgreementWhenTheArbiterIsInactive` |
+| F-01 | 18 | `test_F01_agreementIsOnlyPossibleWhileDisputed`, `test_F01_arbiterCanResolveEitherWay`, `test_F01_deadlineIsInformationalAndNeverMovesFunds`, `test_F01_partiesCanJointlyReplaceAnInactiveArbiterAfterTheGracePeriod`, `test_F01_partiesCanSettleADisputeByAgreementWhenTheArbiterIsInactive`, `test_F01_timeoutSplitRevertsBeforeThirtyDays`, `test_F01_timeoutSplitOnlyWhileDisputed`, `test_F01_timeoutSplitPaysHalfEachClosesTheGigAndEmits`, `test_F01_timeoutSplitGivesTheOddUnitToThePayer`, `testFuzz_F01_timeoutSplitPaysOutExactlyTheAmount`, `test_F01_timeoutSplitCreditsARejectingRecipient`, `test_F01_timeoutSplitCreditsARejectingPayer`, `test_F01_arbiterReplacementRestartsTheDisputeTimeout`, `test_F01_onlyAPartyCanClaimTheTimeoutSplit`, `test_F01_nothingElseCanSettleASplitEscrow`, `test_F01_arbiterAndAgreementStillWorkAfterTheTimeoutUntilSplit`, `test_F01_timeoutSplitEmitsBeforePaying`, `test_F01_boardRejectsAnUnknownFinalStatus`; Hardhat: `dispute timeout split (F-01)` in `test/ArcanumEscrow.test.js` (8 tests) |
 | F-02 | 4 | `test_F02_aRecipientThatBurnsAllGasCannotBlockSettlement`, `test_F02_aRefundToAPayerThatRejectsIsCreditedToThePayer`, `test_F02_aRejectingProviderDoesNotBlockDisputeAward`, `test_F02_aRejectingProviderDoesNotBlockReleaseAndIsCredited` |
 | F-03 | 2 | `test_F03_bulkReentrancyIsBlocked`, `test_F03_oneRejectingRecipientBlocksTheWholeBatchButNoFundsAreLost` |
 | F-04 | 3 | `test_F04_aCopiedGroupIdCannotBeReservedByAnotherAccount`, `test_F04_existingGroupCannotBeTakenOver`, `test_F04_idsWithoutTheCreatorPrefixAreRejected` |
@@ -137,13 +137,12 @@ Tests covering F-24 also cover the Slither reentrancy-events item F-19 (event or
 
 ## 4. Open items
 
-These are the findings not marked Fixed. Two need a decision from you.
+These are the findings not marked Fixed. One needs a decision from you.
 
 **Needs your decision**
 
 | ID | Risk in plain language | What you need to decide |
 | --- | --- | --- |
-| F-01 | If an arbiter disappears and one of the two parties refuses to cooperate, a disputed escrow stays locked. Both parties can now settle by agreement or replace the arbiter after 14 days, but either can still block both. | Whether to add a one-sided fallback after some period (for example a 50/50 split after 90 days) or a pre-agreed backup arbiter. Either gives one party a way out against the other, so it is your policy call. Needs another contract change. |
 | F-08 | Fees can be collected only by `0x3406584CCD8cc2fa38BfD3ece96d5dD4371B0040` until it rotates. If you do not control that key, the fees and the rotation right are stuck. It matches the deployer in `deployments/arcMainnet.json`, but I could not verify who controls it. | Confirm you control that address on Arc before deploying. |
 
 **Accepted risk or false positive (no action required unless you disagree)**

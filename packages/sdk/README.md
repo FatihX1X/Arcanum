@@ -110,6 +110,16 @@ await arcanum.escrow.write('fundProposal', [proposal.id]);
 
 Before funding, the SDK reads `getFundableProposal` from the live Gig Board and uses its accepted amount as the exact native USDC value.
 
+A disputed escrow that nobody settles within `DISPUTE_TIMEOUT` (30 days, restarted when the arbiter is replaced) can be ended by the payer or the provider alone. The amount is split equally, the odd unit goes to the payer, and the escrow ends in status `4` (`Split`):
+
+```ts
+const openedAt = await arcanum.escrow.read('disputeOpenedAt', [escrowId]);
+const timeout = await arcanum.escrow.read('DISPUTE_TIMEOUT');
+if (BigInt(Math.floor(Date.now() / 1000)) >= openedAt + timeout) {
+  await arcanum.escrow.write('claimTimeoutSplit', [escrowId]);
+}
+```
+
 ## Contract descriptors
 
 Use the low-level descriptors directly with Viem or Wagmi:

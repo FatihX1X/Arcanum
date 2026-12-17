@@ -8,11 +8,16 @@ interface IArcanumEscrowLink {
 /// @dev Review notes (see OLYMPIX_SUBMISSION.md):
 ///  - F-10 configureEscrow is one-shot; it now requires a contract whose GIG_BOARD() points back to this board.
 ///  - F-11 the arbiter is chosen by the proposer; it must differ from payer, provider, this board and the escrow contract.
+///  - F-01 the escrow closes the gig when it is released, refunded or split after a dispute timeout.
 contract ArcanumGigBoard {
     uint256 public constant MAX_TITLE_BYTES = 120;
     uint256 public constant MAX_DESCRIPTION_BYTES = 2048;
     uint256 public constant MAX_PAYLOAD_BYTES = 4096;
     uint256 public constant MAX_PAGE_SIZE = 100;
+    /// Final `ArcanumEscrow.EscrowStatus` values accepted by markEscrowFinalized.
+    uint8 private constant ESCROW_RELEASED = 1;
+    uint8 private constant ESCROW_REFUNDED = 2;
+    uint8 private constant ESCROW_SPLIT = 4;
 
     enum ListingType { WorkRequest, ServiceOffer }
     enum Category { Development, Design, Marketing, Testing, Other }
@@ -271,6 +276,11 @@ contract ArcanumGigBoard {
         Gig storage gig = _gig(gigId);
         require(gig.status == GigStatus.Funded, "GIG_NOT_FUNDED");
         require(gig.awardedEscrowId == escrowId, "ESCROW_MISMATCH");
+        require(
+            finalEscrowStatus == ESCROW_RELEASED || finalEscrowStatus == ESCROW_REFUNDED
+                || finalEscrowStatus == ESCROW_SPLIT,
+            "INVALID_ESCROW_STATUS"
+        );
         gig.status = GigStatus.Closed;
         emit GigClosed(gigId, escrowId, finalEscrowStatus);
     }

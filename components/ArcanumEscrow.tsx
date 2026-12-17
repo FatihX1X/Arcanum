@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Bot,
   BriefcaseBusiness,
   Check,
@@ -57,9 +58,11 @@ type RootTab = 'board' | 'escrows';
 type MobilePane = 'gigs' | 'chat' | 'escrow';
 type EscrowFilter = 'active' | 'history';
 type ActivityItem = { key: string; label: string; hash: `0x${string}`; block: bigint };
+/** Dispute timer of the selected escrow; null when the escrow contract predates claimTimeoutSplit. */
+type DisputeTimer = { openedAt: bigint; timeout: bigint };
 
 const pageSize = 100n;
-const statusLabels = ['Locked', 'Released', 'Refunded', 'Disputed'] as const;
+const statusLabels = ['Locked', 'Released', 'Refunded', 'Disputed', 'Split'] as const;
 const proposalStatusLabels = ['Pending', 'Accepted', 'Withdrawn', 'Superseded', 'Funded'] as const;
 const categoryLabels = ['Development', 'Design', 'Marketing', 'Testing', 'Other'] as const;
 
@@ -78,6 +81,7 @@ const text = {
     proposeTitle: 'Propose protected terms', days7: '7 days', days14: '14 days', evidenceTitle: 'Dispute evidence', evidenceHash: 'Content hash (bytes32)', evidenceUri: 'Content-addressed URI', submit: 'Submit on-chain', resolutionTitle: 'Arbiter resolution',
     pending: 'Waiting for wallet and confirmation...', confirmed: 'Transaction confirmed.', refresh: 'Refresh', explorer: 'ArcScan', encrypted: 'Encrypted message', decryptFailed: 'Unlock the matching local key to read this payload.', roleAgent: 'Agent',
     rpcError: 'Arc RPC is temporarily unavailable. Live data will retry automatically.',
+    split: 'Time is up: split equally', splitIn: 'Equal split available in', splitReady: 'Nobody settled this dispute in time. Either party can now split the amount equally.', splitShares: 'Payer gets {payer} USDC, provider gets {provider} USDC.', splitWaiting: 'If the arbiter does not resolve and you do not agree, either party can split the amount equally after the timeout.',
   },
   tr: {
     eyebrow: 'On-chain iş pazarı', title: 'ArcanumEscrow', subtitle: 'Gizli görüş, açık şartlarda anlaş ve native Arc USDC ödemesini kilitle.',
@@ -93,6 +97,7 @@ const text = {
     proposeTitle: 'Güvenli şartlar öner', days7: '7 gün', days14: '14 gün', evidenceTitle: 'Uyuşmazlık kanıtı', evidenceHash: 'İçerik hash’i (bytes32)', evidenceUri: 'İçerik adresli URI', submit: 'On-chain gönder', resolutionTitle: 'Hakem kararı',
     pending: 'Cüzdan ve zincir onayı bekleniyor...', confirmed: 'İşlem onaylandı.', refresh: 'Yenile', explorer: 'ArcScan', encrypted: 'Şifreli mesaj', decryptFailed: 'Bu payload’ı okumak için eşleşen local key kilidini aç.', roleAgent: 'Agent',
     rpcError: 'Arc RPC geçici olarak erişilemiyor. Canlı veri otomatik olarak yeniden denenecek.',
+    split: 'Süre doldu, eşit böl', splitIn: 'Eşit bölme için kalan süre', splitReady: 'Uyuşmazlık zamanında çözülmedi. Taraflardan biri tutarı artık eşit bölebilir.', splitShares: 'Ödeyen {payer} USDC, sağlayıcı {provider} USDC alır.', splitWaiting: 'Hakem karar vermez ve siz anlaşamazsanız, süre dolunca taraflardan biri tutarı eşit bölebilir.',
   },
 } as const;
 
@@ -106,6 +111,17 @@ function same(a?: string, b?: string) {
 
 function date(value: bigint, language: Language) {
   return new Date(Number(value) * 1000).toLocaleString(language === 'tr' ? 'tr-TR' : 'en-US');
+}
+
+function remaining(seconds: bigint, language: Language) {
+  const total = Number(seconds > 0n ? seconds : 0n);
+  const days = Math.floor(total / 86_400);
+  const hours = Math.floor((total % 86_400) / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  const units = language === 'tr' ? { d: 'g', h: 'sa', m: 'dk' } : { d: 'd', h: 'h', m: 'm' };
+  if (days > 0) return `${days}${units.d} ${hours}${units.h}`;
+  if (hours > 0) return `${hours}${units.h} ${minutes}${units.m}`;
+  return `${Math.max(minutes, 1)}${units.m}`;
 }
 
 function conversationContext(gig: GigRecord, counterparty: `0x${string}`) {
@@ -137,6 +153,7 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
   const [escrows, setEscrows] = useState<EscrowRecord[]>([]);
   const [evidence, setEvidence] = useState<EscrowEvidence[]>([]);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [disputeTimer, setDisputeTimer] = useState<DisputeTimer | null>(null);
   const [selectedGigId, setSelectedGigId] = useState<bigint | null>(null);
   const [selectedConversationId, setSelectedConversationId] = useState<bigint | null>(null);
   const [selectedEscrowId, setSelectedEscrowId] = useState<bigint | null>(null);
@@ -222,6 +239,22 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
     setEvidence(next as EscrowEvidence[]);
   }, [configured, publicClient, selectedEscrow]);
 
+  const refreshDisputeTimer = useCallback(async () => {
+    if (!publicClient || !configured || !selectedEscrow || selectedEscrow.status !== 3) {
+      setDisputeTimer(null);
+      return;
+    }
+    try {
+      const [openedAt, timeout] = await Promise.all([
+        publicClient.readContract({ address: arcanumEscrowAddress, abi: arcanumEscrowAbi, functionName: 'disputeOpenedAt', args: [selectedEscrow.id] }),
+        publicClient.readContract({ address: arcanumEscrowAddress, abi: arcanumEscrowAbi, functionName: 'DISPUTE_TIMEOUT' }),
+      ]);
+      setDisputeTimer({ openedAt: BigInt(openedAt as bigint), timeout: BigInt(timeout as bigint) });
+    } catch {
+      setDisputeTimer(null); // escrow deployed before the timeout split existed
+    }
+  }, [configured, publicClient, selectedEscrow]);
+
   const refreshActivity = useCallback(async () => {
     if (!publicClient || !configured || !selectedEscrow || Number(arcDeployments.escrow.blockNumber) === 0) {
       setActivity([]);
@@ -252,6 +285,7 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
   useEffect(() => { void refreshCore(); }, [refreshCore]);
   useEffect(() => { void refreshConversation(); }, [refreshConversation]);
   useEffect(() => { void refreshEvidence(); void refreshActivity(); }, [refreshActivity, refreshEvidence]);
+  useEffect(() => { void refreshDisputeTimer(); }, [refreshDisputeTimer]);
   useEffect(() => {
     if (!configured) return;
     const interval = window.setInterval(() => { void refreshCore(); void refreshConversation(); }, 4000);
@@ -406,9 +440,10 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
     }));
   }
 
-  async function escrowAction(action: 'release' | 'refund') {
+  async function escrowAction(action: 'release' | 'refund' | 'claimTimeoutSplit') {
     if (!selectedEscrow) return;
-    await transact(action === 'release' ? t.release : t.refund, () => writeContractAsync({ address: arcanumEscrowAddress, abi: arcanumEscrowAbi, functionName: action, args: [selectedEscrow.id] }));
+    const label = action === 'release' ? t.release : action === 'refund' ? t.refund : t.split;
+    await transact(label, () => writeContractAsync({ address: arcanumEscrowAddress, abi: arcanumEscrowAbi, functionName: action, args: [selectedEscrow.id] }));
   }
 
   async function submitEvidence(input: { hash: `0x${string}`; uri: string }) {
@@ -441,7 +476,7 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
     return !query || `${gig.title} ${gig.description}`.toLowerCase().includes(query);
   }), [categoryFilter, gigs, search, typeFilter]);
 
-  const filteredEscrows = useMemo(() => escrows.filter((item) => escrowFilter === 'active' ? item.status === 0 || item.status === 3 : item.status === 1 || item.status === 2), [escrowFilter, escrows]);
+  const filteredEscrows = useMemo(() => escrows.filter((item) => escrowFilter === 'active' ? item.status === 0 || item.status === 3 : item.status === 1 || item.status === 2 || item.status === 4), [escrowFilter, escrows]);
 
   return (
     <section className="min-w-0">
@@ -477,7 +512,7 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
               <ConversationPanel t={t} language={language} address={address} gig={selectedGig} conversation={selectedConversation} options={conversationOptions} messages={messages} proposals={proposals} initialMessage={initialMessage} composer={composer} busy={busy || walletPending} onConversation={setSelectedConversationId} onInitial={setInitialMessage} onStart={startConversation} onComposer={setComposer} onSend={sendMessage} onPropose={() => setProposalOpen(true)} onProposalAction={(proposal, action) => void proposalAction(proposal, action)} />
             </div>
             <div className={`${mobilePane === 'escrow' ? 'block' : 'hidden'} lg:col-span-2 lg:block 2xl:col-span-1`}>
-              <EscrowCard t={t} language={language} address={address} escrow={selectedEscrow} evidence={selectedEvidence} activity={activity} onRelease={() => void escrowAction('release')} onRefund={() => void escrowAction('refund')} onDispute={() => setDisputeMode('open')} onEvidence={() => setDisputeMode('evidence')} onResolve={(mode) => setResolutionMode(mode)} />
+              <EscrowCard t={t} language={language} address={address} escrow={selectedEscrow} evidence={selectedEvidence} activity={activity} disputeTimer={disputeTimer} onSplit={() => void escrowAction('claimTimeoutSplit')} onRelease={() => void escrowAction('release')} onRefund={() => void escrowAction('refund')} onDispute={() => setDisputeMode('open')} onEvidence={() => setDisputeMode('evidence')} onResolve={(mode) => setResolutionMode(mode)} />
             </div>
           </div>
           {selectedEscrow && mobilePane !== 'escrow' ? <button type="button" onClick={() => setMobilePane('escrow')} className="mobile-escrow-summary fixed bottom-4 left-4 right-4 z-30 flex items-center justify-between rounded-lg border px-4 py-3 lg:hidden"><span className="text-sm font-semibold text-white">Escrow #{selectedEscrow.id.toString()}</span><StatusBadge status={selectedEscrow.status} /></button> : null}
@@ -485,7 +520,7 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
       ) : (
         <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
           <MyEscrowsPanel t={t} language={language} items={filteredEscrows} filter={escrowFilter} selected={selectedEscrowId} onFilter={setEscrowFilter} onSelect={(id) => setSelectedEscrowId(id)} />
-          <EscrowCard t={t} language={language} address={address} escrow={selectedEscrow} evidence={selectedEvidence} activity={activity} onRelease={() => void escrowAction('release')} onRefund={() => void escrowAction('refund')} onDispute={() => setDisputeMode('open')} onEvidence={() => setDisputeMode('evidence')} onResolve={(mode) => setResolutionMode(mode)} />
+          <EscrowCard t={t} language={language} address={address} escrow={selectedEscrow} evidence={selectedEvidence} activity={activity} disputeTimer={disputeTimer} onSplit={() => void escrowAction('claimTimeoutSplit')} onRelease={() => void escrowAction('release')} onRefund={() => void escrowAction('refund')} onDispute={() => setDisputeMode('open')} onEvidence={() => setDisputeMode('evidence')} onResolve={(mode) => setResolutionMode(mode)} />
         </div>
       )}
 
@@ -549,11 +584,27 @@ function ProposalCard({ t, address, proposal, onAction }: { t: typeof text.en | 
   return <div className="mt-3 rounded-md border border-sky-300/20 bg-sky-300/5 p-3"><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-sky-200">{t.proposal} #{proposal.id.toString()}</span><Badge>{proposalStatusLabels[proposal.status]}</Badge></div><div className="mt-3 grid grid-cols-2 gap-2 text-xs text-zinc-500"><Metric label={t.amount} value={`${formatEther(proposal.amount)} USDC`} /><Metric label={t.timeout} value={`${proposal.timeoutDays} days`} /><Metric label={t.payer} value={short(proposal.payer)} /><Metric label={t.provider} value={short(proposal.provider)} /></div><div className="mt-3 flex flex-wrap gap-2">{proposal.status === 0 && !same(address, proposal.proposer) ? <button type="button" onClick={() => onAction(proposal, 'accept')} className="btn-primary h-8 px-3 text-xs">{t.accept}</button> : null}{participant && (proposal.status === 0 || proposal.status === 1) ? <button type="button" onClick={() => onAction(proposal, 'withdraw')} className="btn-ghost h-8 px-3 text-xs">{t.withdraw}</button> : null}{proposal.status === 1 && same(address, proposal.payer) ? <button type="button" onClick={() => onAction(proposal, 'fund')} className="btn-primary h-8 px-3 text-xs"><LockKeyhole size={13} />{t.fund}</button> : null}</div></div>;
 }
 
-function EscrowCard({ t, language, address, escrow, evidence, activity, onRelease, onRefund, onDispute, onEvidence, onResolve }: { t: typeof text.en | typeof text.tr; language: Language; address?: `0x${string}`; escrow?: EscrowRecord; evidence: EscrowEvidence[]; activity: ActivityItem[]; onRelease: () => void; onRefund: () => void; onDispute: () => void; onEvidence: () => void; onResolve: (mode: 'provider' | 'payer') => void }) {
+function EscrowCard({ t, language, address, escrow, evidence, activity, disputeTimer, onSplit, onRelease, onRefund, onDispute, onEvidence, onResolve }: { t: typeof text.en | typeof text.tr; language: Language; address?: `0x${string}`; escrow?: EscrowRecord; evidence: EscrowEvidence[]; activity: ActivityItem[]; disputeTimer: DisputeTimer | null; onSplit: () => void; onRelease: () => void; onRefund: () => void; onDispute: () => void; onEvidence: () => void; onResolve: (mode: 'provider' | 'payer') => void }) {
   if (!escrow) return <aside className="panel min-h-[360px]"><p className="eyebrow">Protection</p><h2 className="panel-title">{t.escrow}</h2><div className="mt-4"><Empty text={t.selectEscrow} /></div></aside>;
   const overdue = escrow.status === 0 && Date.now() >= Number(escrow.deadline) * 1000;
   const party = same(address, escrow.payer) || same(address, escrow.provider);
-  return <aside className="panel min-h-[480px] 2xl:sticky 2xl:top-4"><div className="flex items-center justify-between"><div><p className="eyebrow">Protection</p><h2 className="panel-title">Escrow #{escrow.id.toString()}</h2></div><StatusBadge status={escrow.status} /></div><div className="mt-4 grid gap-2"><Metric label={t.amount} value={`${formatEther(escrow.amount)} USDC`} /><Metric label={t.payer} value={short(escrow.payer)} /><Metric label={t.provider} value={short(escrow.provider)} /><Metric label={t.arbiter} value={short(escrow.arbiter)} /><Metric label={t.deadline} value={date(escrow.deadline, language)} /></div>{overdue ? <Notice tone="warning" icon={<Clock3 size={15} />}>{t.overdue}</Notice> : null}<div className="mt-4 grid gap-2">{escrow.status === 0 && same(address, escrow.payer) ? <button type="button" onClick={onRelease} className="btn-primary h-10"><Check size={15} />{t.release}</button> : null}{escrow.status === 0 && same(address, escrow.provider) ? <button type="button" onClick={onRefund} className="btn-ghost h-10"><Undo2 size={15} />{t.refund}</button> : null}{escrow.status === 0 && party ? <button type="button" onClick={onDispute} className="btn-ghost h-10 border-amber-300/30 text-amber-200"><Gavel size={15} />{t.dispute}</button> : null}{escrow.status === 3 && party ? <button type="button" onClick={onEvidence} className="btn-ghost h-10"><FileCheck2 size={15} />{t.evidence}</button> : null}{escrow.status === 3 && same(address, escrow.arbiter) ? <div className="grid grid-cols-2 gap-2"><button type="button" onClick={() => onResolve('provider')} className="btn-primary h-10 px-2 text-xs">{t.resolveProvider}</button><button type="button" onClick={() => onResolve('payer')} className="btn-ghost h-10 px-2 text-xs">{t.resolvePayer}</button></div> : null}</div>{evidence.length > 0 ? <div className="mt-5"><p className="eyebrow">Evidence</p><div className="mt-2 grid gap-2">{evidence.map((item) => <a key={item.id.toString()} href={item.evidenceURI} target="_blank" rel="noreferrer" className="chat-card flex items-center justify-between p-2 text-xs text-zinc-400"><span>#{item.id.toString()} · {short(item.author)}</span><ExternalLink size={12} /></a>)}</div></div> : null}<div className="mt-5"><p className="eyebrow">{t.activity}</p><div className="mt-2 grid gap-2">{activity.length === 0 ? <p className="text-xs text-zinc-600">{t.noActivity}</p> : activity.slice(0, 8).map((item) => <a key={item.key} href={transactionUrl(item.hash)} target="_blank" rel="noreferrer" className="flex items-center justify-between text-xs text-zinc-400 hover:text-white"><span>{item.label}</span><ExternalLink size={12} /></a>)}</div></div></aside>;
+  const split = escrow.status === 3 && disputeTimer ? <SplitNotice t={t} language={language} escrow={escrow} timer={disputeTimer} party={party} onSplit={onSplit} /> : null;
+  return <aside className="panel min-h-[480px] 2xl:sticky 2xl:top-4"><div className="flex items-center justify-between"><div><p className="eyebrow">Protection</p><h2 className="panel-title">Escrow #{escrow.id.toString()}</h2></div><StatusBadge status={escrow.status} /></div><div className="mt-4 grid gap-2"><Metric label={t.amount} value={`${formatEther(escrow.amount)} USDC`} /><Metric label={t.payer} value={short(escrow.payer)} /><Metric label={t.provider} value={short(escrow.provider)} /><Metric label={t.arbiter} value={short(escrow.arbiter)} /><Metric label={t.deadline} value={date(escrow.deadline, language)} /></div>{overdue ? <Notice tone="warning" icon={<Clock3 size={15} />}>{t.overdue}</Notice> : null}<div className="mt-4 grid gap-2">{escrow.status === 0 && same(address, escrow.payer) ? <button type="button" onClick={onRelease} className="btn-primary h-10"><Check size={15} />{t.release}</button> : null}{escrow.status === 0 && same(address, escrow.provider) ? <button type="button" onClick={onRefund} className="btn-ghost h-10"><Undo2 size={15} />{t.refund}</button> : null}{escrow.status === 0 && party ? <button type="button" onClick={onDispute} className="btn-ghost h-10 border-amber-300/30 text-amber-200"><Gavel size={15} />{t.dispute}</button> : null}{escrow.status === 3 && party ? <button type="button" onClick={onEvidence} className="btn-ghost h-10"><FileCheck2 size={15} />{t.evidence}</button> : null}{escrow.status === 3 && same(address, escrow.arbiter) ? <div className="grid grid-cols-2 gap-2"><button type="button" onClick={() => onResolve('provider')} className="btn-primary h-10 px-2 text-xs">{t.resolveProvider}</button><button type="button" onClick={() => onResolve('payer')} className="btn-ghost h-10 px-2 text-xs">{t.resolvePayer}</button></div> : null}</div>{split}{evidence.length > 0 ? <div className="mt-5"><p className="eyebrow">Evidence</p><div className="mt-2 grid gap-2">{evidence.map((item) => <a key={item.id.toString()} href={item.evidenceURI} target="_blank" rel="noreferrer" className="chat-card flex items-center justify-between p-2 text-xs text-zinc-400"><span>#{item.id.toString()} · {short(item.author)}</span><ExternalLink size={12} /></a>)}</div></div> : null}<div className="mt-5"><p className="eyebrow">{t.activity}</p><div className="mt-2 grid gap-2">{activity.length === 0 ? <p className="text-xs text-zinc-600">{t.noActivity}</p> : activity.slice(0, 8).map((item) => <a key={item.key} href={transactionUrl(item.hash)} target="_blank" rel="noreferrer" className="flex items-center justify-between text-xs text-zinc-400 hover:text-white"><span>{item.label}</span><ExternalLink size={12} /></a>)}</div></div></aside>;
+}
+
+function SplitNotice({ t, language, escrow, timer, party, onSplit }: { t: typeof text.en | typeof text.tr; language: Language; escrow: EscrowRecord; timer: DisputeTimer; party: boolean; onSplit: () => void }) {
+  const [now, setNow] = useState(() => BigInt(Math.floor(Date.now() / 1000)));
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(BigInt(Math.floor(Date.now() / 1000))), 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
+  const opensAt = timer.openedAt + timer.timeout;
+  const providerShare = escrow.amount / 2n;
+  const shares = t.splitShares.replace('{payer}', formatEther(escrow.amount - providerShare)).replace('{provider}', formatEther(providerShare));
+  if (now < opensAt) {
+    return <Notice tone="warning" icon={<Clock3 size={15} />}><span>{t.splitIn}: <strong>{remaining(opensAt - now, language)}</strong> ({date(opensAt, language)})</span><span className="text-xs text-amber-200/80">{t.splitWaiting}</span></Notice>;
+  }
+  return <div className="mt-4 grid gap-2"><Notice tone="danger" icon={<Clock3 size={15} />}><span>{t.splitReady}</span><span className="text-xs">{shares}</span></Notice>{party ? <button type="button" onClick={onSplit} className="btn-ghost h-10 border-amber-300/30 text-amber-200"><ArrowLeftRight size={15} />{t.split}</button> : null}</div>;
 }
 
 function MyEscrowsPanel({ t, language, items, filter, selected, onFilter, onSelect }: { t: typeof text.en | typeof text.tr; language: Language; items: EscrowRecord[]; filter: EscrowFilter; selected: bigint | null; onFilter: (filter: EscrowFilter) => void; onSelect: (id: bigint) => void }) {
@@ -585,6 +636,6 @@ function ModalActions({ t, pending, onClose }: { t: typeof text.en | typeof text
 function Field({ label, children }: { label: string; children: ReactNode }) { return <label className="grid gap-2"><span className="text-xs font-medium text-zinc-500">{label}</span>{children}</label>; }
 function Empty({ text: value }: { text: string }) { return <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950 p-4 text-sm leading-6 text-zinc-500">{value}</div>; }
 function Badge({ children }: { children: ReactNode }) { return <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300">{children}</span>; }
-function StatusBadge({ status }: { status: number }) { const styles = status === 0 ? 'border-amber-300/25 bg-amber-300/10 text-amber-200' : status === 1 ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200' : status === 2 ? 'border-sky-300/25 bg-sky-300/10 text-sky-200' : 'border-red-400/25 bg-red-400/10 text-red-200'; return <span className={`status-badge rounded-md border px-2.5 py-1 text-xs font-medium ${styles}`}>{statusLabels[status]}</span>; }
+function StatusBadge({ status }: { status: number }) { const styles = status === 0 ? 'border-amber-300/25 bg-amber-300/10 text-amber-200' : status === 1 ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200' : status === 2 ? 'border-sky-300/25 bg-sky-300/10 text-sky-200' : status === 4 ? 'border-zinc-500/40 bg-zinc-500/10 text-zinc-200' : 'border-red-400/25 bg-red-400/10 text-red-200'; return <span className={`status-badge rounded-md border px-2.5 py-1 text-xs font-medium ${styles}`}>{statusLabels[status]}</span>; }
 function Metric({ label, value }: { label: string; value: string }) { return <div className="rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2"><p className="text-[11px] text-zinc-600">{label}</p><p className="mt-1 truncate font-mono text-xs text-zinc-200">{value}</p></div>; }
 function Notice({ tone, icon, children }: { tone: 'warning' | 'danger' | 'success'; icon: ReactNode; children: ReactNode }) { const style = tone === 'warning' ? 'border-amber-300/25 bg-amber-300/10 text-amber-200' : tone === 'danger' ? 'border-red-400/25 bg-red-400/10 text-red-200' : 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200'; return <div className={`mt-4 flex items-start gap-2 rounded-md border px-3 py-2 text-sm ${style}`}>{icon}<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words">{children}</div></div>; }

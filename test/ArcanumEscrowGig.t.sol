@@ -119,6 +119,207 @@ contract ArcanumEscrowGigTest is Test {
         assertEq(provider.balance, before + 10 ether);
     }
 
+    function test_F01_timeoutSplitRevertsBeforeThirtyDays() public {
+        (, uint256 escrowId) = _disputed(10 ether);
+        assertEq(escrow.DISPUTE_TIMEOUT(), 30 days);
+        vm.warp(block.timestamp + 30 days - 1);
+        vm.prank(payer);
+        vm.expectRevert("DISPUTE_TIMEOUT_ACTIVE");
+        escrow.claimTimeoutSplit(escrowId);
+        vm.warp(block.timestamp + 1);
+        vm.prank(payer);
+        escrow.claimTimeoutSplit(escrowId);
+        assertEq(uint8(escrow.getEscrow(escrowId).status), uint8(ArcanumEscrow.EscrowStatus.Split));
+    }
+
+    function test_F01_timeoutSplitOnlyWhileDisputed() public {
+        (, uint256 escrowId) = _funded(1 ether);
+        vm.warp(block.timestamp + 365 days); // a Locked escrow never splits, however old
+        vm.prank(payer);
+        vm.expectRevert("ESCROW_NOT_DISPUTED");
+        escrow.claimTimeoutSplit(escrowId);
+    }
+
+    function test_F01_timeoutSplitPaysHalfEachClosesTheGigAndEmits() public {
+        (, uint256 escrowId) = _disputed(10 ether);
+        vm.warp(block.timestamp + 30 days);
+        uint256 payerBefore = payer.balance;
+        uint256 providerBefore = provider.balance;
+        vm.expectEmit(true, false, false, true, address(escrow));
+        emit ArcanumEscrow.DisputeTimedOut(escrowId, 5 ether, 5 ether);
+        vm.prank(provider);
+        escrow.claimTimeoutSplit(escrowId);
+        assertEq(payer.balance, payerBefore + 5 ether);
+        assertEq(provider.balance, providerBefore + 5 ether);
+        assertEq(address(escrow).balance, 0);
+        assertEq(uint8(board.getGig(0).status), uint8(ArcanumGigBoard.GigStatus.Closed));
+    }
+
+    function test_F01_timeoutSplitGivesTheOddUnitToThePayer() public {
+        (, uint256 escrowId) = _disputed(10 ether + 1);
+        vm.warp(block.timestamp + 30 days);
+        uint256 payerBefore = payer.balance;
+        uint256 providerBefore = provider.balance;
+        vm.expectEmit(true, false, false, true, address(escrow));
+        emit ArcanumEscrow.DisputeTimedOut(escrowId, 5 ether + 1, 5 ether);
+        vm.prank(payer);
+        escrow.claimTimeoutSplit(escrowId);
+        assertEq(payer.balance, payerBefore + 5 ether + 1);
+        assertEq(provider.balance, providerBefore + 5 ether);
+        assertEq(address(escrow).balance, 0);
+    }
+
+    function testFuzz_F01_timeoutSplitPaysOutExactlyTheAmount(uint96 rawAmount) public {
+        uint256 amount = bound(uint256(rawAmount), 1, 1_000 ether);
+        (, uint256 escrowId) = _disputed(amount);
+        vm.warp(block.timestamp + 30 days);
+        uint256 payerBefore = payer.balance;
+        uint256 providerBefore = provider.balance;
+        vm.prank(payer);
+        escrow.claimTimeoutSplit(escrowId);
+        uint256 payerGot = payer.balance - payerBefore;
+        uint256 providerGot = provider.balance - providerBefore;
+        assertEq(payerGot + providerGot, amount);
+        assertEq(providerGot, amount / 2);
+        assertTrue(payerGot >= providerGot && payerGot - providerGot <= 1);
+        assertEq(address(escrow).balance, 0);
+    }
+
+    function test_F01_timeoutSplitCreditsARejectingRecipient() public {
+        (EscrowReceiverHarness h, uint256 escrowId) = _fundedWithHarnessProvider(10 ether + 1);
+        h.configureReceiver(address(escrow), escrowId, true, false);
+        vm.prank(payer);
+        escrow.openDispute(escrowId, EVID, "ipfs://e");
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 payerBefore = payer.balance;
+        vm.expectEmit(true, true, false, true, address(escrow));
+        emit ArcanumEscrow.PayoutCredited(escrowId, address(h), 5 ether);
+        vm.prank(payer);
+        escrow.claimTimeoutSplit(escrowId);
+        assertEq(payer.balance, payerBefore + 5 ether + 1); // the payer's half is not blocked by the provider
+        assertEq(escrow.pendingWithdrawals(address(h)), 5 ether);
+        assertEq(address(escrow).balance, 5 ether);
+        assertEq(uint8(escrow.getEscrow(escrowId).status), uint8(ArcanumEscrow.EscrowStatus.Split));
+
+        vm.prank(address(h));
+        escrow.withdrawTo(payable(outsider));
+        assertEq(outsider.balance, 5 ether);
+        assertEq(address(escrow).balance, 0);
+    }
+
+    function test_F01_timeoutSplitCreditsARejectingPayer() public {
+        (, uint256 escrowId) = _disputed(3 ether);
+        vm.etch(payer, address(new NoReceive()).code);
+        vm.warp(block.timestamp + 30 days);
+        uint256 providerBefore = provider.balance;
+        vm.prank(provider);
+        escrow.claimTimeoutSplit(escrowId);
+        assertEq(escrow.pendingWithdrawals(payer), 1.5 ether);
+        assertEq(provider.balance, providerBefore + 1.5 ether);
+    }
+
+    function test_F01_arbiterReplacementRestartsTheDisputeTimeout() public {
+        (, uint256 escrowId) = _disputed(2 ether);
+        uint256 openedAt = block.timestamp;
+        vm.warp(openedAt + 14 days);
+        vm.prank(payer);
+        escrow.proposeArbiter(escrowId, outsider);
+        vm.prank(provider);
+        escrow.proposeArbiter(escrowId, outsider);
+        assertEq(escrow.disputeOpenedAt(escrowId), openedAt + 14 days);
+
+        vm.warp(openedAt + 30 days); // the original timeout has passed, the restarted one has not
+        vm.prank(payer);
+        vm.expectRevert("DISPUTE_TIMEOUT_ACTIVE");
+        escrow.claimTimeoutSplit(escrowId);
+
+        vm.warp(openedAt + 14 days + 30 days);
+        vm.prank(payer);
+        escrow.claimTimeoutSplit(escrowId);
+        assertEq(uint8(escrow.getEscrow(escrowId).status), uint8(ArcanumEscrow.EscrowStatus.Split));
+    }
+
+    function test_F01_onlyAPartyCanClaimTheTimeoutSplit() public {
+        (, uint256 escrowId) = _disputed(1 ether);
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(outsider);
+        vm.expectRevert("ESCROW_PARTY_REQUIRED");
+        escrow.claimTimeoutSplit(escrowId);
+        vm.prank(arbiter);
+        vm.expectRevert("ESCROW_PARTY_REQUIRED");
+        escrow.claimTimeoutSplit(escrowId);
+        vm.expectRevert("ESCROW_NOT_FOUND");
+        escrow.claimTimeoutSplit(escrowId + 1);
+    }
+
+    function test_F01_nothingElseCanSettleASplitEscrow() public {
+        (, uint256 escrowId) = _disputed(1 ether);
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(payer);
+        escrow.claimTimeoutSplit(escrowId);
+
+        vm.prank(arbiter);
+        vm.expectRevert("ESCROW_NOT_DISPUTED");
+        escrow.resolveDispute(escrowId, true, EVID, "r");
+        vm.prank(payer);
+        vm.expectRevert("ESCROW_NOT_DISPUTED");
+        escrow.agreeSettlement(escrowId, true);
+        vm.prank(payer);
+        vm.expectRevert("ESCROW_NOT_LOCKED");
+        escrow.release(escrowId);
+        vm.prank(provider);
+        vm.expectRevert("ESCROW_NOT_LOCKED");
+        escrow.refund(escrowId);
+        vm.prank(provider);
+        vm.expectRevert("ESCROW_NOT_DISPUTED");
+        escrow.claimTimeoutSplit(escrowId);
+        vm.prank(payer);
+        vm.expectRevert("ESCROW_NOT_LOCKED");
+        escrow.openDispute(escrowId, EVID, "u");
+    }
+
+    function test_F01_arbiterAndAgreementStillWorkAfterTheTimeoutUntilSplit() public {
+        (, uint256 escrowId) = _disputed(4 ether);
+        vm.warp(block.timestamp + 60 days);
+        uint256 before = provider.balance;
+        vm.prank(arbiter);
+        escrow.resolveDispute(escrowId, true, EVID, "r");
+        assertEq(provider.balance, before + 4 ether);
+
+        (, uint256 second) = _disputed(4 ether);
+        vm.warp(block.timestamp + 60 days);
+        vm.prank(payer);
+        escrow.agreeSettlement(second, false);
+        before = payer.balance;
+        vm.prank(provider);
+        escrow.agreeSettlement(second, false);
+        assertEq(payer.balance, before + 4 ether);
+        vm.prank(payer);
+        vm.expectRevert("ESCROW_NOT_DISPUTED");
+        escrow.claimTimeoutSplit(second);
+    }
+
+    function test_F01_timeoutSplitEmitsBeforePaying() public {
+        (, uint256 escrowId) = _disputed(1 ether);
+        vm.warp(block.timestamp + 30 days);
+        vm.etch(payer, address(new EventingReceiver()).code);
+        vm.recordLogs();
+        vm.prank(provider);
+        escrow.claimTimeoutSplit(escrowId);
+        _assertBefore(vm.getRecordedLogs(), keccak256("DisputeTimedOut(uint256,uint256,uint256)"));
+    }
+
+    function test_F01_boardRejectsAnUnknownFinalStatus() public {
+        (, uint256 escrowId) = _funded(1 ether);
+        vm.prank(address(escrow));
+        vm.expectRevert("INVALID_ESCROW_STATUS");
+        board.markEscrowFinalized(0, escrowId, 3); // Disputed is not final
+        vm.prank(address(escrow));
+        board.markEscrowFinalized(0, escrowId, 4); // Split closes the gig
+        assertEq(uint8(board.getGig(0).status), uint8(ArcanumGigBoard.GigStatus.Closed));
+    }
+
     function test_F28_replacementArbiterIsIndexedAndCanResolve() public {
         (, uint256 escrowId) = _funded(1 ether);
         vm.prank(payer);
@@ -608,6 +809,12 @@ contract ArcanumEscrowGigTest is Test {
         board.acceptProposal(pid);
         vm.prank(payer);
         escrowId = escrow.fundProposal{value: amount}(pid);
+    }
+
+    function _disputed(uint256 amount) internal returns (uint256 pid, uint256 escrowId) {
+        (pid, escrowId) = _funded(amount);
+        vm.prank(provider);
+        escrow.openDispute(escrowId, EVID, "ipfs://e");
     }
 
     function _fundedWithHarnessProvider(uint256 amount) internal returns (EscrowReceiverHarness h, uint256 escrowId) {
