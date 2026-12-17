@@ -157,6 +157,8 @@ export const copy = {
       connected: 'Connected',
       disconnectedShort: 'Disconnected',
       empty: 'Empty state',
+      legacy: 'Old version',
+      legacyHint: 'Read-only history from the previous contract version.',
     },
   },
   tr: {
@@ -317,6 +319,8 @@ export const copy = {
       connected: 'Bağlı',
       disconnectedShort: 'Bağlı değil',
       empty: 'Boş durum',
+      legacy: 'Eski sürüm',
+      legacyHint: 'Önceki kontrat sürümünden salt okunur geçmiş.',
     },
   },
 } as const;

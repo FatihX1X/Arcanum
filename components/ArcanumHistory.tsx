@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  Archive,
   ArrowDownLeft,
   ArrowUpRight,
   ChevronDown,
@@ -20,12 +21,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatEther, type PublicClient } from 'viem';
 import { useAccount, usePublicClient } from 'wagmi';
 
-import { arcanumAgentsAbi, arcanumAgentsAddress, type AgentMessage } from '@/lib/agentsContract';
+import { arcanumAgentsAbi, arcanumAgentsAddress, legacyAgentsAddress, type AgentMessage } from '@/lib/agentsContract';
 import { arcanumBulkSenderAbi, arcanumBulkSenderAddress } from '@/lib/bulkContract';
 import { arcNetwork, transactionUrl } from '@/lib/chain';
-import { arcanumMessengerAbi, arcanumMessengerAddress, type ChainMessage } from '@/lib/contract';
+import { arcanumMessengerAbi, arcanumMessengerAddress, legacyMessengerAddress, type ChainMessage } from '@/lib/contract';
 import { decryptMessage } from '@/lib/crypto';
-import { arcDeployments } from '@/lib/deployments';
+import { arcDeployments, legacyDeployments } from '@/lib/deployments';
 import {
   arcanumEscrowAbi,
   arcanumEscrowAddress,
@@ -64,6 +65,7 @@ type HistoryCopy = {
   empty: string;
   partial: string;
   arcscanUnavailable: string;
+  legacy: string;
   rpcLimited: string;
   incoming: string;
   outgoing: string;
@@ -105,6 +107,7 @@ const copy: Record<Language, HistoryCopy> = {
     empty: 'No matching activity was found.',
     partial: 'Some history sources could not be loaded. Available records are shown below.',
     arcscanUnavailable: 'ArcScan is temporarily unavailable. Locally recorded swaps are still shown.',
+    legacy: 'Old version',
     rpcLimited: 'The Arc RPC rate limit was reached. Try refreshing shortly.',
     incoming: 'Incoming',
     outgoing: 'Outgoing',
@@ -144,6 +147,7 @@ const copy: Record<Language, HistoryCopy> = {
     empty: 'Eşleşen bir hareket bulunamadı.',
     partial: 'Bazı geçmiş kaynakları yüklenemedi. Erişilebilen kayıtlar aşağıda gösteriliyor.',
     arcscanUnavailable: 'ArcScan geçici olarak kullanılamıyor. Yerel swap kayıtları gösterilmeye devam ediyor.',
+    legacy: 'Eski sürüm',
     rpcLimited: 'Arc RPC sorgu sınırına ulaşıldı. Kısa süre sonra yeniden deneyin.',
     incoming: 'Gelen',
     outgoing: 'Giden',
@@ -222,14 +226,16 @@ function normalizeMessages(
   directOutbox: readonly ChainMessage[],
   agentInbox: readonly AgentMessage[],
   agentOutbox: readonly AgentMessage[],
+  legacy = false,
 ): MessageHistoryItem[] {
   const build = (
     message: ChainMessage | AgentMessage,
     channel: 'direct' | 'agent',
     direction: 'incoming' | 'outgoing',
   ): MessageHistoryItem => ({
-    id: `${arcNetwork.id}:${channel}:${direction}:${message.id}`,
+    id: `${arcNetwork.id}:${legacy ? 'legacy:' : ''}${channel}:${direction}:${message.id}`,
     kind: 'message',
+    legacy: legacy || undefined,
     timestamp: Number(message.timestamp) * 1000,
     status: 'confirmed',
     channel,
@@ -249,30 +255,55 @@ function normalizeMessages(
   ];
 }
 
-async function loadMessages(client: PublicClient, account: `0x${string}`) {
+const emptyMailbox = { inbox: [] as never[], outbox: [] as never[] };
+
+async function loadMessages(client: PublicClient, account: `0x${string}`, legacy = false) {
+  const messenger = legacy ? legacyMessengerAddress : arcanumMessengerAddress;
+  const agents = legacy ? legacyAgentsAddress : arcanumAgentsAddress;
   // Paged reads only: the unpaginated getInbox/getOutbox can be pushed past RPC gas limits by spam (BugPoCer 6.2.2).
   const [direct, agent] = await Promise.all([
-    readRecentMailbox<ChainMessage>(client, { address: arcanumMessengerAddress, abi: arcanumMessengerAbi }, account),
-    readRecentMailbox<AgentMessage>(client, { address: arcanumAgentsAddress, abi: arcanumAgentsAbi }, account),
+    messenger ? readRecentMailbox<ChainMessage>(client, { address: messenger, abi: arcanumMessengerAbi }, account) : emptyMailbox,
+    agents ? readRecentMailbox<AgentMessage>(client, { address: agents, abi: arcanumAgentsAbi }, account) : emptyMailbox,
   ]);
-  return normalizeMessages(direct.inbox, direct.outbox, agent.inbox, agent.outbox);
+  return normalizeMessages(direct.inbox, direct.outbox, agent.inbox, agent.outbox, legacy);
 }
 
-async function loadBulk(client: PublicClient, account: `0x${string}`): Promise<BulkHistoryItem[]> {
+type EventSource = { address: `0x${string}`; blockNumber: bigint | number };
+type EscrowSuite = { escrow?: EventSource; gigBoard?: EventSource };
+
+const liveBulkSource: EventSource = { address: arcanumBulkSenderAddress, blockNumber: arcDeployments.bulkSender.blockNumber };
+const liveEscrowSuite: EscrowSuite = {
+  escrow: { address: arcanumEscrowAddress, blockNumber: arcDeployments.escrow.blockNumber },
+  gigBoard: { address: arcanumGigBoardAddress, blockNumber: arcDeployments.gigBoard.blockNumber },
+};
+// The previous suite is scanned from its own deployment blocks (read-only history).
+const legacyEscrowSuite: EscrowSuite = { escrow: legacyDeployments.escrow, gigBoard: legacyDeployments.gigBoard };
+
+/** Tags results of the previous suite as the old version; resolves to nothing when that suite does not exist. */
+async function legacyItems<T extends { legacy?: boolean }>(load: (() => Promise<T[]>) | null) {
+  if (!load) return [] as T[];
+  return (await load()).map((item) => ({ ...item, legacy: true }));
+}
+
+function settle<T>(promise: Promise<T[]>) {
+  return promise.then((value) => ({ value, error: null as unknown })).catch((error: unknown) => ({ value: [] as T[], error }));
+}
+
+async function loadBulk(client: PublicClient, account: `0x${string}`, source: EventSource = liveBulkSource): Promise<BulkHistoryItem[]> {
   const [batchesRaw, transfersRaw] = await Promise.all([
     withRpcRetry(() => client.getContractEvents({
-      address: arcanumBulkSenderAddress,
+      address: source.address,
       abi: arcanumBulkSenderAbi,
       eventName: 'BatchSent',
       args: { sender: account },
-      fromBlock: BigInt(arcDeployments.bulkSender.blockNumber),
+      fromBlock: BigInt(source.blockNumber),
       toBlock: 'latest',
     })),
     withRpcRetry(() => client.getContractEvents({
-      address: arcanumBulkSenderAddress,
+      address: source.address,
       abi: arcanumBulkSenderAbi,
       eventName: 'TransferSent',
-      fromBlock: BigInt(arcDeployments.bulkSender.blockNumber),
+      fromBlock: BigInt(source.blockNumber),
       toBlock: 'latest',
     })),
   ]);
@@ -301,36 +332,37 @@ async function loadBulk(client: PublicClient, account: `0x${string}`): Promise<B
   });
 }
 
-const escrowEventNames = ['EscrowLocked', 'EscrowReleased', 'EscrowRefunded', 'EscrowDisputed', 'EvidenceSubmitted', 'DisputeResolved'] as const;
+const escrowEventNames = ['EscrowLocked', 'EscrowReleased', 'EscrowRefunded', 'EscrowDisputed', 'EvidenceSubmitted', 'DisputeResolved', 'DisputeTimedOut'] as const;
 const gigEventNames = ['GigCreated', 'ProposalCreated', 'ProposalAccepted', 'ProposalWithdrawn', 'GigFunded', 'GigClosed'] as const;
 
-async function loadEscrow(client: PublicClient, account: `0x${string}`): Promise<EscrowHistoryItem[]> {
-  const records = await withRpcRetry(() => client.readContract({
-    address: arcanumEscrowAddress,
+async function loadEscrow(client: PublicClient, account: `0x${string}`, suite: EscrowSuite = liveEscrowSuite): Promise<EscrowHistoryItem[]> {
+  const { escrow, gigBoard } = suite;
+  const records = escrow ? await withRpcRetry(() => client.readContract({
+    address: escrow.address,
     abi: arcanumEscrowAbi,
     functionName: 'getEscrowsFor',
     args: [account, 0n, 100n],
-  })) as readonly EscrowRecord[];
+  })) as readonly EscrowRecord[] : [];
   const escrowIds = new Set(records.map((record) => record.id.toString()));
   const gigIds = new Set(records.map((record) => record.gigId.toString()));
   const proposalIds = new Set(records.map((record) => record.proposalId.toString()));
   const recordById = new Map(records.map((record) => [record.id.toString(), record]));
 
   const [escrowGroups, gigGroups] = await Promise.all([
-    Promise.all(escrowEventNames.map((eventName) => withRpcRetry(() => client.getContractEvents({
-      address: arcanumEscrowAddress,
+    escrow ? Promise.all(escrowEventNames.map((eventName) => withRpcRetry(() => client.getContractEvents({
+      address: escrow.address,
       abi: arcanumEscrowAbi,
       eventName,
-      fromBlock: BigInt(arcDeployments.escrow.blockNumber),
+      fromBlock: BigInt(escrow.blockNumber),
       toBlock: 'latest',
-    })))),
-    Promise.all(gigEventNames.map((eventName) => withRpcRetry(() => client.getContractEvents({
-      address: arcanumGigBoardAddress,
+    })))) : [],
+    gigBoard ? Promise.all(gigEventNames.map((eventName) => withRpcRetry(() => client.getContractEvents({
+      address: gigBoard.address,
       abi: arcanumGigBoardAbi,
       eventName,
-      fromBlock: BigInt(arcDeployments.gigBoard.blockNumber),
+      fromBlock: BigInt(gigBoard.blockNumber),
       toBlock: 'latest',
-    })))),
+    })))) : [],
   ]);
 
   const logs = [...escrowGroups, ...gigGroups].flatMap(asEventLogs).filter((log) => {
@@ -400,22 +432,29 @@ export default function ArcanumHistory({ language }: { language: Language }) {
     setVisible(pageSize);
     const localSwaps = readLocalSwapHistory(account);
     const localBridges = readLocalBridgeHistory(account);
-    const [messagesResult, bulkResult, escrowResult, swaps] = await Promise.all([
-      loadMessages(client, account).then((value) => ({ value, error: null })).catch((error: unknown) => ({ value: [] as MessageHistoryItem[], error })),
-      loadBulk(client, account).then((value) => ({ value, error: null })).catch((error: unknown) => ({ value: [] as BulkHistoryItem[], error })),
-      loadEscrow(client, account).then((value) => ({ value, error: null })).catch((error: unknown) => ({ value: [] as EscrowHistoryItem[], error })),
+    const legacyBulk = legacyDeployments.bulkSender;
+    // Each legacy source fails on its own, so an unreachable old contract never hides live history.
+    const [messagesResult, bulkResult, escrowResult, legacyMessagesResult, legacyBulkResult, legacyEscrowResult, swaps] = await Promise.all([
+      settle<MessageHistoryItem>(loadMessages(client, account)),
+      settle<BulkHistoryItem>(loadBulk(client, account)),
+      settle<EscrowHistoryItem>(loadEscrow(client, account)),
+      settle<MessageHistoryItem>(legacyItems(legacyMessengerAddress || legacyAgentsAddress ? () => loadMessages(client, account, true) : null)),
+      settle<BulkHistoryItem>(legacyItems(legacyBulk ? () => loadBulk(client, account, legacyBulk) : null)),
+      settle<EscrowHistoryItem>(legacyItems(legacyEscrowSuite.escrow || legacyEscrowSuite.gigBoard ? () => loadEscrow(client, account, legacyEscrowSuite) : null)),
       loadSwaps(account).then((value) => ({ value, error: null })).catch((error: unknown) => ({ value: null, error })),
     ]);
     const earnRecords = await reconcileLocalEarnHistory(account, hash => client.getTransactionReceipt({ hash }));
     const next: HistoryItem[] = [...localSwaps, ...localBridges, ...earnRecords];
     next.push(...messagesResult.value, ...bulkResult.value, ...escrowResult.value);
+    next.push(...legacyMessagesResult.value, ...legacyBulkResult.value, ...legacyEscrowResult.value);
     if (swaps.value) {
       next.push(...swaps.value.items);
       setSwapCursor(swaps.value.nextCursor);
     } else {
       setSwapCursor(null);
     }
-    const sourceError = messagesResult.error ?? bulkResult.error ?? escrowResult.error;
+    const sourceError = messagesResult.error ?? bulkResult.error ?? escrowResult.error
+      ?? legacyMessagesResult.error ?? legacyBulkResult.error ?? legacyEscrowResult.error;
     if (swaps.error) setWarning(t.arcscanUnavailable);
     else if (sourceError) {
       setWarning(readableRpcError(sourceError, t.partial, t.rpcLimited));
@@ -557,6 +596,7 @@ function HistoryCard({ item, account, language, t }: { item: HistoryItem; accoun
           <div>
             <h3 className="text-sm font-semibold text-zinc-100"><CardTitle item={item} t={t} language={language} /></h3>
             <p className="mt-1 text-xs text-zinc-500">{formatTimestamp(item.timestamp, language)}</p>
+            {item.legacy ? <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 text-[11px] text-amber-200"><Archive size={11} />{t.legacy}</p> : null}
           </div>
         </div>
         <span className={`rounded-md border px-2 py-1 text-[11px] ${item.status === 'confirmed' ? 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300' : item.status === 'failed' ? 'border-red-400/20 bg-red-400/10 text-red-300' : 'border-amber-300/20 bg-amber-300/10 text-amber-200'}`}>

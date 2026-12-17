@@ -11,6 +11,8 @@ type HistoryBase = {
   timestamp: number;
   status: HistoryStatus;
   txHash?: `0x${string}`;
+  /** Read from the previous (legacy) contract suite. */
+  legacy?: boolean;
 };
 
 export type MessageHistoryItem = HistoryBase & {

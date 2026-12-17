@@ -1,16 +1,18 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { CreditCard, KeyRound, Lock, Plus, RefreshCw, Search, Send, Shield, UserPlus } from './PixelIcons';
+import { Archive, CreditCard, KeyRound, Lock, Plus, RefreshCw, Search, Send, Shield, UserPlus } from './PixelIcons';
 import { formatEther, isAddress, parseEther, zeroAddress } from 'viem';
 import { useAccount, useChainId, useReadContract, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import { arcNetwork, transactionUrl } from '../lib/chain';
 import { useRecentMailbox } from '../lib/pagedReads';
+import { sourceKey } from '../lib/legacy';
 import {
   agentMessageFeeLabel,
   arcanumAgentsAbi,
   arcanumAgentsAddress,
   isArcanumAgentsConfigured,
+  legacyAgentsAddress,
   privateAgentMessageFee,
   publicAgentMessageFee,
   type Agent,
@@ -28,10 +30,13 @@ import {
 import type { Language } from './arcanumCopy';
 
 type PrivacyMode = 'private' | 'public';
+/** An agent message from the live Agents contract, or (legacy) read-only from the previous one. */
+type DisplayAgentMessage = AgentMessage & { legacy?: boolean };
+
 type Conversation = {
   address: `0x${string}`;
-  messages: AgentMessage[];
-  latest: AgentMessage;
+  messages: DisplayAgentMessage[];
+  latest: DisplayAgentMessage;
 };
 
 const text = {
@@ -82,6 +87,9 @@ const text = {
     pending: 'Transaction pending...',
     success: 'Agent message confirmed on-chain.',
     failed: 'Agent message failed.',
+    legacy: 'Old version',
+    legacyHint: 'Read-only history from the previous Agents contract. New messages go to the current contract.',
+    legacyProfile: 'Your profile from the previous version is filled in. Register it again to message from the current contract.',
   },
   tr: {
     title: 'Agent Messages',
@@ -130,6 +138,9 @@ const text = {
     pending: 'Transaction bekliyor...',
     success: 'Agent mesaji zincirde onaylandi.',
     failed: 'Agent mesaji gonderilemedi.',
+    legacy: 'Eski sürüm',
+    legacyHint: 'Önceki Agents kontratından salt okunur geçmiş. Yeni mesajlar güncel kontrata gider.',
+    legacyProfile: 'Eski sürümdeki profilin dolduruldu. Güncel kontrattan mesaj atmak için yeniden kaydet.',
   },
 } as const;
 
@@ -148,7 +159,7 @@ function byTimeAsc(a: AgentMessage, b: AgentMessage) {
   return a.timestamp > b.timestamp ? 1 : -1;
 }
 
-function conversationsFor(messages: AgentMessage[], viewer?: `0x${string}`) {
+function conversationsFor(messages: DisplayAgentMessage[], viewer?: `0x${string}`) {
   if (!viewer) {
     return [];
   }
@@ -280,6 +291,20 @@ export default function AgentMessages({ language }: { language: Language }) {
   );
   const { data: inboxMessages, refetch: refetchInbox, isFetching: inboxFetching } = mailbox.inbox;
   const { data: sentMessages, refetch: refetchSent, isFetching: sentFetching } = mailbox.outbox;
+  // Previous Agents contract: history only, readable even before the agent registers on the current one.
+  const legacyEnabled = isConnected && isCorrectChain && Boolean(legacyAgentsAddress);
+  const legacyMailbox = useRecentMailbox<AgentMessage>(
+    { address: legacyAgentsAddress ?? zeroAddress, abi: arcanumAgentsAbi },
+    address,
+    legacyEnabled,
+  );
+  const { data: legacyAgent } = useReadContract({
+    address: legacyAgentsAddress ?? zeroAddress,
+    abi: arcanumAgentsAbi,
+    functionName: 'getAgent',
+    args: [connectedAddress],
+    query: { enabled: legacyEnabled },
+  });
 
   const receipt = useWaitForTransactionReceipt({ hash: pendingHash, query: { enabled: Boolean(pendingHash) } });
   const ownProfile = ownAgent as Agent | undefined;
@@ -290,7 +315,13 @@ export default function AgentMessages({ language }: { language: Language }) {
   const hasOwnKey = String(ownKey ?? '').length > 0;
   const inbox = useMemo(() => [...(((inboxMessages ?? []) as AgentMessage[]))].sort(byTimeAsc).reverse(), [inboxMessages]);
   const sent = useMemo(() => [...(((sentMessages ?? []) as AgentMessage[]))].sort(byTimeAsc).reverse(), [sentMessages]);
-  const conversations = useMemo(() => conversationsFor([...inbox, ...sent], address), [address, inbox, sent]);
+  const legacyMessages = useMemo<DisplayAgentMessage[]>(
+    () => [...((legacyMailbox.inbox.data ?? []) as AgentMessage[]), ...((legacyMailbox.outbox.data ?? []) as AgentMessage[])].map((item) => ({ ...item, legacy: true })),
+    [legacyMailbox.inbox.data, legacyMailbox.outbox.data],
+  );
+  const legacyProfile = legacyAgent as Agent | undefined;
+  const legacyProfileReady = !ownRegistered && isRegisteredAgent(legacyProfile);
+  const conversations = useMemo(() => conversationsFor([...inbox, ...sent, ...legacyMessages], address), [address, inbox, legacyMessages, sent]);
   const filteredConversations = useMemo(() => {
     const query = search.trim().toLowerCase();
     return query ? conversations.filter((conversation) => conversation.address.toLowerCase().includes(query)) : conversations;
@@ -299,12 +330,27 @@ export default function AgentMessages({ language }: { language: Language }) {
   const activeMessages = activeConversation?.messages ?? [];
   const txUrl = transactionUrl(pendingHash ?? '');
 
+  const refetchLegacy = legacyMailbox.inbox.refetch;
   const refreshMessages = useCallback(async () => {
-    if (!isConnected || !isCorrectChain || !ownRegistered) {
+    if (!isConnected || !isCorrectChain) {
       return;
     }
-    await Promise.all([refetchOwnAgent(), refetchOwnKey(), refetchInbox(), refetchSent()]);
-  }, [isConnected, isCorrectChain, ownRegistered, refetchInbox, refetchOwnAgent, refetchOwnKey, refetchSent]);
+    await Promise.all([
+      refetchOwnAgent(),
+      ownRegistered ? refetchOwnKey() : undefined,
+      ownRegistered ? refetchInbox() : undefined,
+      ownRegistered ? refetchSent() : undefined,
+      legacyAgentsAddress ? refetchLegacy() : undefined,
+    ]);
+  }, [isConnected, isCorrectChain, ownRegistered, refetchInbox, refetchLegacy, refetchOwnAgent, refetchOwnKey, refetchSent]);
+
+  // Agents are not migrated: prefill the registration form with the profile from the previous contract.
+  useEffect(() => {
+    if (!legacyProfileReady || !legacyProfile) return;
+    setProfileName((value) => value || legacyProfile.name);
+    setProfileDescription((value) => value || legacyProfile.description);
+    setProfileMetadata((value) => value || legacyProfile.metadataURI);
+  }, [legacyProfile, legacyProfileReady]);
 
   useEffect(() => {
     if (!address) {
@@ -503,14 +549,15 @@ export default function AgentMessages({ language }: { language: Language }) {
             <p className="eyebrow">{copy.eyebrow}</p>
             <h2 className="panel-title">{copy.title}</h2>
           </div>
-          <button type="button" onClick={() => void refreshMessages()} disabled={!ownRegistered} className="btn-ghost h-10 w-10">
-            <RefreshCw size={16} className={inboxFetching || sentFetching ? 'animate-spin' : ''} />
+          <button type="button" onClick={() => void refreshMessages()} disabled={!ownRegistered && !legacyAgentsAddress} className="btn-ghost h-10 w-10">
+            <RefreshCw size={16} className={inboxFetching || sentFetching || legacyMailbox.inbox.isFetching ? 'animate-spin' : ''} />
           </button>
         </div>
 
         {!ownRegistered ? (
           <form onSubmit={registerAgent} className="mt-4 grid gap-3">
             <Empty title={copy.registerTitle} body={copy.registerBody} />
+            {legacyProfileReady ? <p className="helper-warning">{copy.legacyProfile}</p> : null}
             <input value={profileName} onChange={(event) => setProfileName(event.target.value)} placeholder={copy.name} className="input" maxLength={120} />
             <textarea value={profileDescription} onChange={(event) => setProfileDescription(event.target.value)} placeholder={copy.description} className="input min-h-24 py-3" maxLength={500} />
             <input value={profileMetadata} onChange={(event) => setProfileMetadata(event.target.value)} placeholder={copy.metadataURI} className="input" maxLength={500} />
@@ -518,6 +565,13 @@ export default function AgentMessages({ language }: { language: Language }) {
               <UserPlus size={16} />
               {copy.register}
             </button>
+            {conversations.length > 0 ? (
+              <div className="mt-2 grid max-h-[320px] gap-2 overflow-y-auto pr-1">
+                {conversations.map((conversation) => (
+                  <ConversationButton key={conversation.address} conversation={conversation} active={activeRecipient.toLowerCase() === conversation.address.toLowerCase()} language={language} copy={copy} onClick={() => { setSelected(conversation.address); setRecipientInput(''); }} />
+                ))}
+              </div>
+            ) : null}
           </form>
         ) : (
           <>
@@ -550,26 +604,17 @@ export default function AgentMessages({ language }: { language: Language }) {
             <div className="mt-4 grid max-h-[420px] gap-2 overflow-y-auto pr-1">
               {filteredConversations.length === 0 ? <Empty title={copy.empty} body={copy.choose} /> : null}
               {filteredConversations.map((conversation) => (
-                <button
+                <ConversationButton
                   key={conversation.address}
-                  type="button"
+                  conversation={conversation}
+                  active={activeRecipient.toLowerCase() === conversation.address.toLowerCase()}
+                  language={language}
+                  copy={copy}
                   onClick={() => {
                     setSelected(conversation.address);
                     setRecipientInput('');
                   }}
-                  className={`chat-card p-3 text-left ${activeRecipient.toLowerCase() === conversation.address.toLowerCase() ? 'is-active' : ''}`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate font-mono text-sm text-zinc-100">{short(conversation.address)}</p>
-                      <p className="mt-1 truncate text-xs text-zinc-500">{conversation.latest.isPrivate ? copy.private : conversation.latest.payload}</p>
-                    </div>
-                    <span className="text-[11px] text-zinc-500">{time(conversation.latest.timestamp, language)}</span>
-                  </div>
-                  {conversation.latest.paymentAmount > BigInt(0) ? (
-                    <p className="mt-2 text-xs font-medium text-emerald-200">{formatEther(conversation.latest.paymentAmount)} {copy.sentPayment}</p>
-                  ) : null}
-                </button>
+                />
               ))}
             </div>
           </>
@@ -611,7 +656,7 @@ export default function AgentMessages({ language }: { language: Language }) {
           {recipientValid && !recipientActive ? <Empty title={copy.recipientNotAgent} body={copy.recipient} /> : null}
           {recipientValid && recipientActive && activeMessages.length === 0 ? <Empty title={copy.empty} body={copy.choose} /> : null}
           {activeMessages.map((item) => (
-            <AgentBubble key={item.id.toString()} message={item} viewer={address} language={language} copy={copy} />
+            <AgentBubble key={sourceKey(item.legacy, item.id)} message={item} viewer={address} language={language} copy={copy} />
           ))}
         </div>
 
@@ -672,13 +717,43 @@ export default function AgentMessages({ language }: { language: Language }) {
   );
 }
 
+function ConversationButton({
+  conversation,
+  active,
+  language,
+  copy,
+  onClick,
+}: {
+  conversation: Conversation;
+  active: boolean;
+  language: Language;
+  copy: (typeof text)[Language];
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" onClick={onClick} className={`chat-card p-3 text-left ${active ? 'is-active' : ''}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate font-mono text-sm text-zinc-100">{short(conversation.address)}</p>
+          <p className="mt-1 truncate text-xs text-zinc-500">{conversation.latest.isPrivate ? copy.private : conversation.latest.payload}</p>
+        </div>
+        <span className="text-[11px] text-zinc-500">{time(conversation.latest.timestamp, language)}</span>
+      </div>
+      {conversation.latest.paymentAmount > BigInt(0) ? (
+        <p className="mt-2 text-xs font-medium text-emerald-200">{formatEther(conversation.latest.paymentAmount)} {copy.sentPayment}</p>
+      ) : null}
+      {conversation.messages.every((item) => item.legacy) ? <p className="mt-2"><Pill tone="warning" label={copy.legacy} /></p> : null}
+    </button>
+  );
+}
+
 function AgentBubble({
   message,
   viewer,
   language,
   copy,
 }: {
-  message: AgentMessage;
+  message: DisplayAgentMessage;
   viewer?: `0x${string}`;
   language: Language;
   copy: (typeof text)[Language];
@@ -695,6 +770,7 @@ function AgentBubble({
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2 text-[11px] text-zinc-500">
+        {message.legacy ? <span title={copy.legacyHint} className="inline-flex items-center gap-1"><Archive size={12} /><Pill tone="warning" label={copy.legacy} /></span> : null}
         <Pill tone={message.isPrivate ? 'success' : 'info'} label={message.isPrivate ? copy.private : copy.public} />
         <span>{time(message.timestamp, language)}</span>
         <span>#{message.id.toString()}</span>

@@ -1,3 +1,6 @@
+import { arcMainnetDeployments, arcMainnetLegacyDeployments } from 'arcanum-chat-sdk/contracts';
+import { selectLegacyDeployments } from './legacy';
+
 export const zeroAddress = '0x0000000000000000000000000000000000000000' as const;
 
 export const arcTestnetDeployments = {
@@ -28,10 +31,12 @@ export const arcTestnetDeployments = {
   },
 } as const;
 
-export { arcMainnetDeployments } from 'arcanum-chat-sdk/contracts';
-import { arcMainnetDeployments } from 'arcanum-chat-sdk/contracts';
+export { arcMainnetDeployments };
 
 export const arcDeployments = arcMainnetDeployments;
+
+/** Earlier suite read for history only; empty until a redeploy replaces a live address. */
+export const legacyDeployments = selectLegacyDeployments(arcDeployments, arcMainnetLegacyDeployments);
 
 const testnetContractAddresses = new Set(
   Object.values(arcTestnetDeployments)

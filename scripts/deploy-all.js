@@ -14,7 +14,7 @@ async function deploy(name, ...args) {
 }
 
 async function main() {
-  await require('./deployment-safety').requireMissing(hre, ['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow']);
+  const { manifest } = await require('./deployment-safety').requireMissing(hre, ['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow']);
   const [deployer] = await hre.ethers.getSigners();
   if (!deployer) {
     throw new Error('DEPLOYER_PRIVATE_KEY is required');
@@ -49,6 +49,8 @@ async function main() {
     bulkSender: { address: bulkSender.address, blockNumber: bulkSender.blockNumber },
     gigBoard: { address: gigBoard.address, blockNumber: gigBoard.blockNumber },
     escrow: { address: escrow.address, blockNumber: escrow.blockNumber },
+    // The earlier suite stays readable in the app (history only); never drop it on redeploy.
+    ...(manifest?.legacy ? { legacy: manifest.legacy } : {}),
   };
 
   const outDir = path.join(__dirname, '..', 'deployments');

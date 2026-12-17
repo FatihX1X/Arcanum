@@ -66,6 +66,35 @@ describe('Mainnet deployment and adversarial audit', function () {
     await expect(requireMissing(context('0x'), ['messenger'])).to.be.rejectedWith('investigate before deploying');
   });
 
+  it('replaces a recorded contract only when it is archived as legacy and ARCANUM_REDEPLOY=1', async function () {
+    const fs = require('fs');
+    const path = require('path');
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'deployments', 'arcMainnet.json'), 'utf8'));
+    const archived = Object.keys(manifest.legacy ?? {}).filter((key) => manifest[key]?.address === manifest.legacy[key].address);
+    const context = { network: { name: 'arcMainnet' }, ethers: { provider: {
+      getNetwork: async () => ({ chainId: 5042n }), getCode: async () => '0x1234',
+    } } };
+    const old = process.env.ARCANUM_REDEPLOY;
+    try {
+      delete process.env.ARCANUM_REDEPLOY;
+      if (archived.length > 0) {
+        await expect(requireMissing(context, archived)).to.be.rejectedWith('ARCANUM_REDEPLOY=1');
+        process.env.ARCANUM_REDEPLOY = '1';
+        const result = await requireMissing(context, archived);
+        expect(result.manifest.legacy).to.be.an('object');
+      }
+      process.env.ARCANUM_REDEPLOY = '1';
+      const unarchived = ['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow']
+        .filter((key) => manifest[key] && !archived.includes(key));
+      for (const key of unarchived) {
+        await expect(requireMissing(context, [key])).to.be.rejectedWith('refusing duplicate deployment');
+      }
+    } finally {
+      if (old === undefined) delete process.env.ARCANUM_REDEPLOY;
+      else process.env.ARCANUM_REDEPLOY = old;
+    }
+  });
+
   it('does not default Groups to a testnet registry on an unconfigured network', async function () {
     const old = process.env.NEXT_PUBLIC_CONTRACT_ADDRESS;
     delete process.env.NEXT_PUBLIC_CONTRACT_ADDRESS;

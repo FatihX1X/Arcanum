@@ -1,3 +1,4 @@
+import { legacyDeployments } from './deployments';
 import { GROUP_MESSAGE_FEE, arcanumContracts } from 'arcanum-chat-sdk/contracts';
 
 export const arcanumGroupsAddress = arcanumContracts.groups.address;
@@ -6,3 +7,5 @@ export const isArcanumGroupsConfigured = true;
 export const groupMessageFee = GROUP_MESSAGE_FEE;
 export const groupMessageFeeLabel = '0.05 USDC';
 export type { GroupMessageRecord, GroupRecord } from 'arcanum-chat-sdk';
+/** Earlier Groups contract, read-only (history). Undefined when there is none. */
+export const legacyGroupsAddress = legacyDeployments.groups?.address;

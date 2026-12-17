@@ -4816,6 +4816,9 @@ export const escrowAbi = [
   }
 ] as const satisfies Abi;
 
+export type ArcanumContractKey = 'messenger' | 'agents' | 'groups' | 'bulkSender' | 'gigBoard' | 'escrow';
+export type ArcanumDeploymentEntry = { readonly address: Address; readonly blockNumber: bigint };
+
 export const arcMainnetDeployments = {
   chainId: 5042,
   messenger: { address: '0xC0043A981650ed85ae89f1c2f60E826D39aC365e' as Address, blockNumber: 21380701n },
@@ -4825,6 +4828,16 @@ export const arcMainnetDeployments = {
   gigBoard: { address: '0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A' as Address, blockNumber: 21380711n },
   escrow: { address: '0xf9DD777185da559aDadbf298092DE7e6A050a93E' as Address, blockNumber: 21380714n },
 } as const;
+
+/** Earlier mainnet suite, read-only: the app shows its history but never writes to it. */
+export const arcMainnetLegacyDeployments: Partial<Record<ArcanumContractKey, ArcanumDeploymentEntry>> = {
+  messenger: { address: '0xC0043A981650ed85ae89f1c2f60E826D39aC365e', blockNumber: 21380701n },
+  agents: { address: '0x2AB26Cf3216852c89BcEea8AAd16e2b96E628108', blockNumber: 21380704n },
+  groups: { address: '0x6bB716DB0bce5aFA206C93246d8764D17CE456aD', blockNumber: 21380706n },
+  bulkSender: { address: '0xD0aFc0209547986D777CA345aE7ee5F8fcd741D7', blockNumber: 21380709n },
+  gigBoard: { address: '0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A', blockNumber: 21380711n },
+  escrow: { address: '0xf9DD777185da559aDadbf298092DE7e6A050a93E', blockNumber: 21380714n },
+};
 
 export const arcanumContracts = {
   messenger: { ...arcMainnetDeployments.messenger, abi: messengerAbi },
