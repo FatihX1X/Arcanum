@@ -27,7 +27,7 @@ deployment. See `packages/sdk/README.md` for wallet writes and encryption flows.
 
 ## v2 contracts
 
-The mainnet suite is being redeployed as v2 (escrow disputes gain a 30-day
+The mainnet suite was redeployed as v2 (escrow disputes gain a 30-day
 one-sided exit: after `DISPUTE_TIMEOUT` either party can call
 `claimTimeoutSplit` and the escrow is split evenly).
 
@@ -86,6 +86,10 @@ archives the current testnet contracts, exactly as the mainnet manifest does.
 
    Without `ESCROW_ID` the script deploys its own suite on a local chain and
    runs the whole dispute and split.
+
+   The script mines one block first: a fresh Hardhat fork of Arc testnet
+   rejects calls ("No known hardfork … historical block") until it has. Do
+   the same (`evm_mine`) in your own fork scripts.
 
 ## Mainnet audit and Circle Onramp
 

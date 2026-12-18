@@ -1,3 +1,8 @@
+import { isArcTestnet } from '../lib/network';
+
+// Header network label follows the build's network (a testnet preview says Arc Testnet).
+const networkName = isArcTestnet ? 'Arc Testnet' : 'Arc Mainnet';
+
 export const copy = {
   en: {
     nav: {
@@ -14,11 +19,11 @@ export const copy = {
       how: 'How It Works',
     },
     header: {
-      tagline: 'Private on-chain messaging on Arc Mainnet.',
+      tagline: `Private on-chain messaging on ${networkName}.`,
       connect: 'Connect Wallet',
       connecting: 'Connecting...',
       disconnect: 'Disconnect',
-      ready: 'Arc Mainnet',
+      ready: networkName,
       wrong: 'Wrong network',
       switch: 'Switch to Arc',
       switching: 'Switching...',
@@ -141,6 +146,7 @@ export const copy = {
       preparingMessage: 'Preparing message...',
       pending: 'Transaction is pending on-chain...',
       success: 'Transaction confirmed. Message was written on-chain.',
+      confirmed: 'Transaction confirmed.',
       failed: 'Message could not be sent.',
       rejected: 'Wallet request was rejected.',
       insufficient: 'Insufficient Arc USDC for gas or message fee.',
@@ -182,11 +188,11 @@ export const copy = {
       how: 'Nasıl Çalışır?',
     },
     header: {
-      tagline: 'Arc Mainnet üzerinde gizli on-chain mesajlaşma.',
+      tagline: `${networkName} üzerinde gizli on-chain mesajlaşma.`,
       connect: 'Cüzdanı Bağla',
       connecting: 'Bağlanıyor...',
       disconnect: 'Bağlantıyı Kes',
-      ready: 'Arc Mainnet',
+      ready: networkName,
       wrong: 'Yanlış ağ',
       switch: 'Arc ağına geç',
       switching: 'Geçiliyor...',
@@ -309,6 +315,7 @@ export const copy = {
       preparingMessage: 'Mesaj hazırlanıyor...',
       pending: 'İşlem zincirde bekliyor...',
       success: 'İşlem onaylandı. Mesaj zincire yazıldı.',
+      confirmed: 'İşlem onaylandı.',
       failed: 'Mesaj gönderilemedi.',
       rejected: 'Cüzdan isteği reddedildi.',
       insufficient: 'Gas veya mesaj fee için Arc USDC yetersiz.',

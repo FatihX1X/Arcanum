@@ -91,6 +91,9 @@ async function main() {
     throw new Error('Run this on a local Hardhat chain (hardhat or localhost); it moves the clock with evm_increaseTime.');
   }
 
+  // A fresh fork of Arc testnet answers calls only after one block is mined on top of it
+  // ("No known hardfork for execution on historical block").
+  if (process.env.ESCROW_ID) await network.provider.send('evm_mine');
   const { escrow, board, escrowId } = process.env.ESCROW_ID ? await forkedDispute() : await freshDispute();
   const item = await escrow.getEscrow(escrowId);
   check(item.status === STATUS_DISPUTED, `escrow #${escrowId} is Disputed`);

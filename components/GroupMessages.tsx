@@ -60,7 +60,7 @@ const text = {
     invalidMembers: 'Enter at least one other valid, unique member address.', tooMany: 'A group can contain at most 25 members.',
     removed: 'You are no longer a current member. Historical messages remain available.',
     rekey: 'Saving members creates a new epoch. New members cannot read old messages and removed members cannot read new ones.',
-    encrypted: 'Encrypted message', owner: 'Owner', memberCount: 'members', groupCount: 'groups', emptyMessages: 'No messages in this group yet.', openExplorer: 'Explorer', select: 'Choose a group to start chatting.',
+    encrypted: 'Encrypted message', owner: 'Owner', memberCount: 'members', memberCountOne: 'member', groupCount: 'groups', emptyMessages: 'No messages in this group yet.', openExplorer: 'Explorer', select: 'Choose a group to start chatting.',
     failed: 'Action failed', close: 'Close', saving: 'Waiting for wallet', noKey: 'Encryption key unavailable for this epoch.',
     rateLimited: 'Arc RPC is busy right now. The request was retried safely; wait a few seconds and try again.',
     leave: 'Leave group', leaveBlock: 'Leave and block owner',
@@ -68,6 +68,8 @@ const text = {
     leaveBlockConfirm: 'Leave this group and block its owner? The owner will not be able to add you to any group until you unblock them.',
     memberKeyNotMigrated: "This member's key is not registered on the new version. Ask them to open Key Center and register it again:",
     memberKeyRequired: "A member's key is not registered on the new version. Ask every member to open Key Center and register it again.",
+    memberBlocked: 'This member has blocked you as a group owner, so you cannot add them:',
+    memberBlockedAny: 'A member has blocked you as a group owner, so you cannot add them.',
     legacy: 'Old version', legacyReadOnly: 'This group is on the previous contract version. Its history is read-only; create a new group to keep chatting.',
   },
   tr: {
@@ -83,7 +85,7 @@ const text = {
     invalidMembers: 'En az bir farklı, geçerli ve benzersiz üye adresi girin.', tooMany: 'Bir grupta en fazla 25 üye olabilir.',
     removed: 'Artık güncel üye değilsiniz. Geçmiş mesajlara erişiminiz sürer.',
     rekey: 'Üyeleri kaydetmek yeni epoch oluşturur. Yeni üyeler geçmişi, çıkarılan üyeler yeni mesajları okuyamaz.',
-    encrypted: 'Şifreli mesaj', owner: 'Sahip', memberCount: 'üye', groupCount: 'grup', emptyMessages: 'Bu grupta henüz mesaj yok.', openExplorer: 'Explorer', select: 'Sohbete başlamak için bir grup seçin.',
+    encrypted: 'Şifreli mesaj', owner: 'Sahip', memberCount: 'üye', memberCountOne: 'üye', groupCount: 'grup', emptyMessages: 'Bu grupta henüz mesaj yok.', openExplorer: 'Explorer', select: 'Sohbete başlamak için bir grup seçin.',
     failed: 'İşlem başarısız', close: 'Kapat', saving: 'Cüzdan bekleniyor', noKey: 'Bu epoch için şifreleme anahtarı yok.',
     rateLimited: 'Arc RPC şu anda yoğun. İstek güvenli biçimde yeniden denendi; birkaç saniye bekleyip tekrar deneyin.',
     leave: 'Gruptan ayrıl', leaveBlock: 'Ayrıl ve sahibini engelle',
@@ -91,6 +93,8 @@ const text = {
     leaveBlockConfirm: 'Gruptan ayrılıp sahibini engellemek istiyor musunuz? Engeli kaldırana kadar bu kişi sizi hiçbir gruba ekleyemez.',
     memberKeyNotMigrated: 'Bu üyenin anahtarı yeni sürümde kayıtlı değil. Anahtar Merkezi’nden yeniden kaydetmesini isteyin:',
     memberKeyRequired: 'Bir üyenin anahtarı yeni sürümde kayıtlı değil. Her üyeden Anahtar Merkezi’nden anahtarını yeniden kaydetmesini isteyin.',
+    memberBlocked: 'Bu üye sizi grup sahibi olarak engelledi, bu yüzden eklenemez:',
+    memberBlockedAny: 'Bir üye sizi grup sahibi olarak engelledi, bu yüzden eklenemez.',
     legacy: 'Eski sürüm', legacyReadOnly: 'Bu grup önceki kontrat sürümünde. Geçmişi salt okunurdur; sohbete devam etmek için yeni bir grup oluşturun.',
   },
 } as const;
@@ -299,6 +303,16 @@ export default function GroupMessages({ language }: { language: Language }) {
         })).catch(() => '') as string : '';
         throw new Error(legacyKey ? `${copy.memberKeyNotMigrated} ${member}` : `${copy.keyMissing} ${short(member)}`);
       }
+      // The contract refuses a member who blocked this owner (MEMBER_BLOCKED_OWNER); say who before sending.
+      if (address && member.toLowerCase() !== address.toLowerCase()) {
+        const blocked = await withRpcRetry(() => publicClient.readContract({
+          address: arcanumGroupsAddress,
+          abi: arcanumGroupsAbi,
+          functionName: 'blockedGroupOwners',
+          args: [member, address],
+        })).catch(() => false) as boolean;
+        if (blocked) throw new Error(`${copy.memberBlocked} ${member}`);
+      }
       keys.push({ address: member, publicKey });
     }
     return keys;
@@ -343,6 +357,7 @@ export default function GroupMessages({ language }: { language: Language }) {
       const value = readableRpcError(cause, copy.failed, copy.rateLimited);
       setError(
         value.includes('MEMBER_KEY_REQUIRED') ? copy.memberKeyRequired
+          : value.includes('MEMBER_BLOCKED_OWNER') ? copy.memberBlockedAny
           : value.includes('LOCAL_KEY') || value.includes('NO_LOCAL_KEY') ? copy.unlock
             : value,
       );
@@ -472,7 +487,7 @@ export default function GroupMessages({ language }: { language: Language }) {
                     <p className="truncate text-sm font-semibold text-zinc-100">{group.name}</p>
                     <span className="text-[11px] text-zinc-500">E{group.record.currentEpoch.toString()}</span>
                   </div>
-                  <p className="mt-2 text-xs text-zinc-500">{group.members.length} {copy.memberCount} · {short(group.record.id)}</p>
+                  <p className="mt-2 text-xs text-zinc-500">{group.members.length} {group.members.length === 1 ? copy.memberCountOne : copy.memberCount} · {short(group.record.id)}</p>
                   {group.legacy ? <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 text-[11px] text-amber-200"><Archive size={11} />{copy.legacy}</p> : null}
                 </button>
               ))}
@@ -483,7 +498,7 @@ export default function GroupMessages({ language }: { language: Language }) {
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 p-4">
                   <div>
                     <h3 className="font-semibold text-zinc-100">{selected.name}</h3>
-                    <p className="mt-1 text-xs text-zinc-500">{short(selected.record.owner)} · {selected.members.length} {copy.memberCount}</p>
+                    <p className="mt-1 text-xs text-zinc-500">{short(selected.record.owner)} · {selected.members.length} {selected.members.length === 1 ? copy.memberCountOne : copy.memberCount}</p>
                   </div>
                   {selected.legacy ? null : address && selected.record.owner.toLowerCase() === address.toLowerCase() ? (
                     <button type="button" onClick={openMembers} className="btn-ghost h-9 px-3"><Settings2 size={15} />{copy.manage}</button>

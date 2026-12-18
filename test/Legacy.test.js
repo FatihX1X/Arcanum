@@ -6,6 +6,16 @@ const ts = require('typescript');
 
 // Read-only access to the previous contract suite after a redeploy.
 
+// Lets a loaded module import its sibling .ts files (lib/eventLogs.ts imports ./rpc).
+if (!require.extensions['.ts']) {
+  require.extensions['.ts'] = function compileTypeScript(mod, filename) {
+    const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    }).outputText;
+    mod._compile(output, filename);
+  };
+}
+
 function loadTs(relative) {
   const filename = path.join(__dirname, '..', relative);
   const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -105,5 +115,49 @@ describe('Testnet preview network', function () {
     const mainnet = require('../deployments/arcMainnet.json');
     const mainnetAddresses = new Set(keys.map((key) => mainnet[key].address.toLowerCase()));
     for (const key of keys) expect(mainnetAddresses.has(manifest[key].address.toLowerCase()), key).to.equal(false);
+  });
+});
+
+describe('Event log fetching (explorer first, bounded RPC fallback)', function () {
+  const { rpcWindows, normalizeExplorerLog, parseLogsRequest, RPC_LOG_WINDOW } = loadTs('lib/eventLogs.ts');
+
+  it('scans only recent windows no wider than the RPC limit and reports a shortened scan', function () {
+    const { windows, complete } = rpcWindows(0n, 1_000_000n, 4_000n, 3);
+    expect(windows).to.deep.equal([[988_001n, 992_000n], [992_001n, 996_000n], [996_001n, 1_000_000n]]);
+    expect(complete).to.equal(false);
+    for (const [from, to] of rpcWindows(0n, 1_000_000n).windows) expect(to - from + 1n <= RPC_LOG_WINDOW).to.equal(true);
+  });
+
+  it('covers a short range from the deployment block completely', function () {
+    const { windows, complete } = rpcWindows(995_000n, 1_000_000n, 4_000n, 40);
+    expect(windows).to.deep.equal([[995_000n, 998_999n], [999_000n, 1_000_000n]]);
+    expect(complete).to.equal(true);
+    expect(rpcWindows(10n, 5n).windows).to.deep.equal([]);
+  });
+
+  it('turns an explorer log into the RPC shape', function () {
+    const log = normalizeExplorerLog({
+      address: '0x92E8F5D1F061342F5A52AC31EF49FA844812417C',
+      blockNumber: '0x4a5754d',
+      data: '0x',
+      logIndex: '0x1',
+      topics: ['0xbb477c64087d5a701077f4d7b256e40cb7c7276498a958187499347e9c9e8f22', null, null],
+      transactionHash: '0x4c74477feb7bad1664029ab21ec26c6d0cb5d1f9d7f5fc8d06c4d2f2ac0e3229',
+    });
+    expect(log.blockNumber).to.equal(0x4a5754dn);
+    expect(log.logIndex).to.equal(1);
+    expect(log.topics).to.have.length(1);
+    expect(log.address).to.equal('0x92e8f5d1f061342f5a52ac31ef49fa844812417c');
+  });
+
+  it('validates log proxy requests', function () {
+    const topic = `0x${'ab'.repeat(32)}`;
+    const ok = parseLogsRequest(new URLSearchParams({ chainId: '5042', address: `0x${'11'.repeat(20)}`, fromBlock: '12', topic0: topic }));
+    expect(ok.error).to.equal(undefined);
+    expect(ok.fromBlock).to.equal(12n);
+    expect(parseLogsRequest(new URLSearchParams({ chainId: '5042', address: 'nope', topic0: topic })).error).to.be.a('string');
+    expect(parseLogsRequest(new URLSearchParams({ chainId: '5042', address: `0x${'11'.repeat(20)}` })).error).to.be.a('string');
+    expect(parseLogsRequest(new URLSearchParams({ chainId: '5042', address: `0x${'11'.repeat(20)}`, topic0: '0x12' })).error).to.be.a('string');
+    expect(parseLogsRequest(new URLSearchParams({ chainId: '5042', address: `0x${'11'.repeat(20)}`, fromBlock: '-1', topic0: topic })).error).to.be.a('string');
   });
 });

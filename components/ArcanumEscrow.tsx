@@ -36,6 +36,7 @@ import {
   type EscrowChatCryptoContext,
 } from '../lib/crypto';
 import { arcDeployments } from '../lib/deployments';
+import { fetchEventLogs } from '../lib/eventLogs';
 import {
   arcanumEscrowAbi,
   arcanumEscrowAddress,
@@ -58,6 +59,7 @@ type RootTab = 'board' | 'escrows';
 type MobilePane = 'gigs' | 'chat' | 'escrow';
 type EscrowFilter = 'active' | 'history';
 type ActivityItem = { key: string; label: string; hash: `0x${string}`; block: bigint };
+const escrowActivityEvents = ['EscrowLocked', 'EscrowDisputed', 'EvidenceSubmitted', 'SettlementVoted', 'ArbiterReplacementProposed', 'ArbiterReplaced', 'DisputeResolved', 'DisputeTimedOut', 'EscrowReleased', 'EscrowRefunded', 'PayoutCredited'] as const;
 /** Dispute timer of the selected escrow; null when the escrow contract predates claimTimeoutSplit. */
 type DisputeTimer = { openedAt: bigint; timeout: bigint };
 
@@ -217,12 +219,16 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
       setProposals([]);
       return;
     }
-    const [nextMessages, nextProposals] = await Promise.all([
-      publicClient.readContract({ address: arcanumGigBoardAddress, abi: arcanumGigBoardAbi, functionName: 'getMessagesPage', args: [selectedConversationId, 0n, pageSize] }),
-      publicClient.readContract({ address: arcanumGigBoardAddress, abi: arcanumGigBoardAbi, functionName: 'getProposalsPage', args: [selectedConversationId, 0n, pageSize] }),
-    ]);
-    setMessages(nextMessages as EscrowChatMessage[]);
-    setProposals(nextProposals as EscrowProposal[]);
+    try {
+      const [nextMessages, nextProposals] = await Promise.all([
+        publicClient.readContract({ address: arcanumGigBoardAddress, abi: arcanumGigBoardAbi, functionName: 'getMessagesPage', args: [selectedConversationId, 0n, pageSize] }),
+        publicClient.readContract({ address: arcanumGigBoardAddress, abi: arcanumGigBoardAbi, functionName: 'getProposalsPage', args: [selectedConversationId, 0n, pageSize] }),
+      ]);
+      setMessages(nextMessages as EscrowChatMessage[]);
+      setProposals(nextProposals as EscrowProposal[]);
+    } catch {
+      // Polled every few seconds: keep the last good data through a rate limit; the next poll retries.
+    }
   }, [configured, publicClient, selectedConversationId]);
 
   const refreshEvidence = useCallback(async () => {
@@ -230,13 +236,17 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
       setEvidence([]);
       return;
     }
-    const next = await publicClient.readContract({
-      address: arcanumEscrowAddress,
-      abi: arcanumEscrowAbi,
-      functionName: 'getEvidencePage',
-      args: [selectedEscrow.id, 0n, pageSize],
-    });
-    setEvidence(next as EscrowEvidence[]);
+    try {
+      const next = await publicClient.readContract({
+        address: arcanumEscrowAddress,
+        abi: arcanumEscrowAbi,
+        functionName: 'getEvidencePage',
+        args: [selectedEscrow.id, 0n, pageSize],
+      });
+      setEvidence(next as EscrowEvidence[]);
+    } catch {
+      // keep the last good evidence list; refreshed again on the next selection or action
+    }
   }, [configured, publicClient, selectedEscrow]);
 
   const refreshDisputeTimer = useCallback(async () => {
@@ -261,21 +271,20 @@ export default function ArcanumEscrow({ language, onOpenKeyCenter }: { language:
       return;
     }
     try {
-      const logs = await publicClient.getContractEvents({
+      // One query per event, filtered by the indexed escrowId (the RPC rejects combined topics and long ranges).
+      const results = await Promise.all(escrowActivityEvents.map((eventName) => fetchEventLogs(publicClient, arcNetwork.id, {
         address: arcanumEscrowAddress,
         abi: arcanumEscrowAbi,
+        eventName,
+        args: { escrowId: selectedEscrow.id },
         fromBlock: BigInt(arcDeployments.escrow.blockNumber),
-        toBlock: 'latest',
-      });
-      const filtered = logs.filter((log) => {
-        const args = log.args as { escrowId?: bigint };
-        return args.escrowId === selectedEscrow.id;
-      }).map((log) => ({
+      })));
+      const filtered = results.flatMap((result) => result.logs).map((log) => ({
         key: `${log.transactionHash}-${log.logIndex}`,
         label: log.eventName,
         hash: log.transactionHash,
         block: log.blockNumber,
-      })).sort((a, b) => (a.block > b.block ? -1 : 1));
+      })).sort((a, b) => (a.block > b.block ? -1 : a.block < b.block ? 1 : 0));
       setActivity(filtered);
     } catch {
       setActivity([]);
@@ -581,7 +590,7 @@ function EncryptedText({ t, message, conversation, gig, viewer }: { t: typeof te
 
 function ProposalCard({ t, address, proposal, onAction }: { t: typeof text.en | typeof text.tr; address?: `0x${string}`; proposal: EscrowProposal; onAction: (proposal: EscrowProposal, action: 'accept' | 'withdraw' | 'fund') => void }) {
   const participant = same(address, proposal.payer) || same(address, proposal.provider);
-  return <div className="mt-3 rounded-md border border-sky-300/20 bg-sky-300/5 p-3"><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-sky-200">{t.proposal} #{proposal.id.toString()}</span><Badge>{proposalStatusLabels[proposal.status]}</Badge></div><div className="mt-3 grid grid-cols-2 gap-2 text-xs text-zinc-500"><Metric label={t.amount} value={`${formatEther(proposal.amount)} USDC`} /><Metric label={t.timeout} value={`${proposal.timeoutDays} days`} /><Metric label={t.payer} value={short(proposal.payer)} /><Metric label={t.provider} value={short(proposal.provider)} /></div><div className="mt-3 flex flex-wrap gap-2">{proposal.status === 0 && !same(address, proposal.proposer) ? <button type="button" onClick={() => onAction(proposal, 'accept')} className="btn-primary h-8 px-3 text-xs">{t.accept}</button> : null}{participant && (proposal.status === 0 || proposal.status === 1) ? <button type="button" onClick={() => onAction(proposal, 'withdraw')} className="btn-ghost h-8 px-3 text-xs">{t.withdraw}</button> : null}{proposal.status === 1 && same(address, proposal.payer) ? <button type="button" onClick={() => onAction(proposal, 'fund')} className="btn-primary h-8 px-3 text-xs"><LockKeyhole size={13} />{t.fund}</button> : null}</div></div>;
+  return <div className="mt-3 rounded-md border border-sky-300/20 bg-sky-300/5 p-3"><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-sky-200">{t.proposal} #{proposal.id.toString()}</span><Badge>{proposalStatusLabels[proposal.status]}</Badge></div><div className="mt-3 grid grid-cols-2 gap-2 text-xs text-zinc-500"><Metric label={t.amount} value={`${formatEther(proposal.amount)} USDC`} /><Metric label={t.timeout} value={`${proposal.timeoutDays} days`} /><Metric label={t.payer} value={short(proposal.payer)} /><Metric label={t.provider} value={short(proposal.provider)} /><Metric label={t.arbiter} value={short(proposal.arbiter)} /></div><div className="mt-3 flex flex-wrap gap-2">{proposal.status === 0 && !same(address, proposal.proposer) ? <button type="button" onClick={() => onAction(proposal, 'accept')} className="btn-primary h-8 px-3 text-xs">{t.accept}</button> : null}{participant && (proposal.status === 0 || proposal.status === 1) ? <button type="button" onClick={() => onAction(proposal, 'withdraw')} className="btn-ghost h-8 px-3 text-xs">{t.withdraw}</button> : null}{proposal.status === 1 && same(address, proposal.payer) ? <button type="button" onClick={() => onAction(proposal, 'fund')} className="btn-primary h-8 px-3 text-xs"><LockKeyhole size={13} />{t.fund}</button> : null}</div></div>;
 }
 
 function EscrowCard({ t, language, address, escrow, evidence, activity, disputeTimer, onSplit, onRelease, onRefund, onDispute, onEvidence, onResolve }: { t: typeof text.en | typeof text.tr; language: Language; address?: `0x${string}`; escrow?: EscrowRecord; evidence: EscrowEvidence[]; activity: ActivityItem[]; disputeTimer: DisputeTimer | null; onSplit: () => void; onRelease: () => void; onRefund: () => void; onDispute: () => void; onEvidence: () => void; onResolve: (mode: 'provider' | 'payer') => void }) {
@@ -613,7 +622,7 @@ function MyEscrowsPanel({ t, language, items, filter, selected, onFilter, onSele
 
 function CreateGigModal({ t, pending, onClose, onSubmit }: { t: typeof text.en | typeof text.tr; pending: boolean; onClose: () => void; onSubmit: (input: { listingType: ListingType; category: GigCategory; title: string; description: string; budget: string }) => void }) {
   const [listingType, setListingType] = useState<ListingType>(0); const [category, setCategory] = useState<GigCategory>(0); const [title, setTitle] = useState(''); const [description, setDescription] = useState(''); const [budget, setBudget] = useState('');
-  return <Modal title={t.createTitle} onClose={onClose}><form onSubmit={(event) => { event.preventDefault(); onSubmit({ listingType, category, title, description, budget }); }} className="mt-5 grid gap-3"><Field label={t.listingType}><select value={listingType} onChange={(event) => setListingType(Number(event.target.value) as ListingType)} className="input"><option value={0}>{t.workRequest}</option><option value={1}>{t.serviceOffer}</option></select></Field><Field label={t.category}><select value={category} onChange={(event) => setCategory(Number(event.target.value) as GigCategory)} className="input">{categoryLabels.map((label, index) => <option value={index} key={label}>{label}</option>)}</select></Field><Field label={t.titleField}><input value={title} onChange={(event) => setTitle(event.target.value)} className="input" maxLength={120} required /></Field><Field label={t.description}><textarea value={description} onChange={(event) => setDescription(event.target.value)} className="input min-h-28 py-3" maxLength={2000} required /></Field><Field label={t.amount}><input value={budget} onChange={(event) => setBudget(event.target.value)} className="input" inputMode="decimal" placeholder="25" required /></Field><ModalActions t={t} pending={pending} onClose={onClose} /></form></Modal>;
+  return <Modal title={t.createTitle} onClose={onClose}><form onSubmit={(event) => { event.preventDefault(); onSubmit({ listingType, category, title, description, budget }); }} className="mt-5 grid gap-3"><Field label={t.listingType}><select value={listingType} onChange={(event) => setListingType(Number(event.target.value) as ListingType)} className="input"><option value={0}>{t.workRequest}</option><option value={1}>{t.serviceOffer}</option></select></Field><Field label={t.category}><select value={category} onChange={(event) => setCategory(Number(event.target.value) as GigCategory)} className="input">{categoryLabels.map((label, index) => <option value={index} key={label}>{label}</option>)}</select></Field><Field label={t.titleField}><input value={title} onChange={(event) => setTitle(event.target.value)} className="input" maxLength={120} required /></Field><Field label={t.description}><textarea value={description} onChange={(event) => setDescription(event.target.value)} className="input min-h-28 py-3" maxLength={2000} required /></Field><Field label={`${t.budget} (USDC)`}><input value={budget} onChange={(event) => setBudget(event.target.value)} className="input" inputMode="decimal" placeholder="25" required /></Field><ModalActions t={t} pending={pending} onClose={onClose} label={t.create} /></form></Modal>;
 }
 
 function ProposalModal({ t, pending, onClose, onSubmit }: { t: typeof text.en | typeof text.tr; pending: boolean; onClose: () => void; onSubmit: (input: { amount: string; timeout: 7 | 14; arbiter: `0x${string}`; terms: string }) => void }) {
@@ -632,7 +641,7 @@ function AgentBadge({ address, label }: { address: `0x${string}`; label: string 
 }
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) { return <AccessibleModal label={title} onClose={onClose}><div className="modal-panel max-h-[90vh] overflow-y-auto"><div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><ShieldCheck size={18} className="text-emerald-300" /><h2 className="text-lg font-semibold text-white">{title}</h2></div><button type="button" onClick={onClose} className="btn-ghost h-9 w-9" aria-label="Close"><X size={16} /></button></div>{children}</div></AccessibleModal>; }
-function ModalActions({ t, pending, onClose }: { t: typeof text.en | typeof text.tr; pending: boolean; onClose: () => void }) { return <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><button type="button" onClick={onClose} className="btn-ghost h-10 px-4">{t.cancel}</button><button type="submit" disabled={pending} className="btn-primary h-10 px-4">{pending ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}{t.submit}</button></div>; }
+function ModalActions({ t, pending, onClose, label }: { t: typeof text.en | typeof text.tr; pending: boolean; onClose: () => void; label?: string }) { return <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><button type="button" onClick={onClose} className="btn-ghost h-10 px-4">{t.cancel}</button><button type="submit" disabled={pending} className="btn-primary h-10 px-4">{pending ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}{label ?? t.submit}</button></div>; }
 function Field({ label, children }: { label: string; children: ReactNode }) { return <label className="grid gap-2"><span className="text-xs font-medium text-zinc-500">{label}</span>{children}</label>; }
 function Empty({ text: value }: { text: string }) { return <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950 p-4 text-sm leading-6 text-zinc-500">{value}</div>; }
 function Badge({ children }: { children: ReactNode }) { return <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300">{children}</span>; }

@@ -397,7 +397,8 @@ export default function WalletConnect() {
       return;
     }
 
-    setStatus(t.status.success);
+    // Key registrations confirm here too: only a sent message says a message was written.
+    setStatus(pendingRecipient ? t.status.success : t.status.confirmed);
     setTxStep('success');
     setMessage('');
     setPendingHash(undefined);
@@ -409,7 +410,7 @@ export default function WalletConnect() {
     void refetchInbox();
     void refetchSent();
     void refetchOwnKey();
-  }, [pendingRecipient, receipt.isSuccess, refetchInbox, refetchOwnKey, refetchSent, t.status.success]);
+  }, [pendingRecipient, receipt.isSuccess, refetchInbox, refetchOwnKey, refetchSent, t.status.confirmed, t.status.success]);
 
   useEffect(() => {
     if (!receipt.isError || !receipt.error) {
@@ -420,6 +421,11 @@ export default function WalletConnect() {
     setStatus(t.status.failed);
     setFlowError(readableError(receipt.error, t));
   }, [receipt.error, receipt.isError, t]);
+
+  // Uppercase labels follow the page language (Turkish dotted İ only in Turkish).
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
 
   function setLanguage(next: Language) {
     setLanguageState(next);

@@ -19,7 +19,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="tr" data-theme="pixel" style={{ colorScheme: 'dark' }}>
+    <html lang="en" data-theme="pixel" style={{ colorScheme: 'dark' }}>
       <body className="antialiased">
         <Providers>{children}</Providers>
       </body>
