@@ -1,61 +1,61 @@
 {
   "chainId": 5042,
-  "blockNumber": 23225022,
-  "blockHash": "0x09f089c220be39eacd594f0d039b7b3a60ca9b4d367c287a172dc43ccc9da0aa",
-  "checkedAt": "2026-09-28T16:13:14.375Z",
+  "blockNumber": 36982563,
+  "blockHash": "0x42ff16deacc5c40d117e8fb3628a67da91f1fd34055f0ebcc9cd24cf488b5a93",
+  "checkedAt": "2026-12-18T09:00:36.072Z",
   "contracts": {
     "messenger": {
-      "address": "0xC0043A981650ed85ae89f1c2f60E826D39aC365e",
-      "runtimeBytes": 5342,
-      "codeHash": "0xd6d047bc55f192700a0af256bf0073cf1c3cb1503bea57422db2e270e5c737c1",
+      "address": "0xD1B9D190fC8F86c94E35B7a02Bf8E9d048832Cea",
+      "runtimeBytes": 5973,
+      "codeHash": "0xb0e97167ad9effa47b9e5f34ea1042a698971c8d196d049cf2c0095fa8f570cf",
       "executableMatches": true,
-      "balanceWei": "10000000000000000",
+      "balanceWei": "0",
       "feeWallet": "0x3406584CCD8cc2fa38BfD3ece96d5dD4371B0040",
-      "messageCount": "1"
+      "messageCount": "0"
     },
     "agents": {
-      "address": "0x2AB26Cf3216852c89BcEea8AAd16e2b96E628108",
-      "runtimeBytes": 8521,
-      "codeHash": "0x5bd66956e00a3b1118df18a5c77fa77a419372b8c863c4b18a2ca49a8dd01cfd",
+      "address": "0xF45Ea93e280A988695B83ac151B9C9534852B982",
+      "runtimeBytes": 9216,
+      "codeHash": "0xccc4448ef013440c3f541ab292a0381071c3aaa24a680a8513efc40ee6898ad1",
       "executableMatches": true,
       "balanceWei": "0",
       "feeWallet": "0x3406584CCD8cc2fa38BfD3ece96d5dD4371B0040",
       "messageCount": "0"
     },
     "groups": {
-      "address": "0x6bB716DB0bce5aFA206C93246d8764D17CE456aD",
-      "runtimeBytes": 8672,
-      "codeHash": "0x8336d981bfdd43dfd074046a4a38746ada4fbd7314f140f7435b786beb5304ec",
+      "address": "0x645ba959EaF90522D33b26C14746cD8FB9bD5740",
+      "runtimeBytes": 11854,
+      "codeHash": "0xc433d3d11f85164328b033439c25aa7e03743217bd46e1e50a333a2a34de5a9c",
       "executableMatches": true,
       "balanceWei": "0",
-      "KEY_REGISTRY": "0xC0043A981650ed85ae89f1c2f60E826D39aC365e",
+      "KEY_REGISTRY": "0xD1B9D190fC8F86c94E35B7a02Bf8E9d048832Cea",
       "feeWallet": "0x3406584CCD8cc2fa38BfD3ece96d5dD4371B0040"
     },
     "bulkSender": {
-      "address": "0xD0aFc0209547986D777CA345aE7ee5F8fcd741D7",
+      "address": "0x595f7d521e30dd8FDD9E0130e778ce1E63e909A0",
       "runtimeBytes": 1576,
-      "codeHash": "0xa6ae952dd95c27597ce54ccafc129225a6f68416dd0c58bec34df14ee6dc2482",
+      "codeHash": "0x99809f1c5d5908c4d00e2041013be19ff274d72210f246179d47cc69571167cf",
       "executableMatches": true,
       "balanceWei": "0",
       "batchCount": "0"
     },
     "gigBoard": {
-      "address": "0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A",
-      "runtimeBytes": 14666,
-      "codeHash": "0xbd4e729fd027246cdc72ce098cbf0a8b146546af0fd49fe2c55d09dd69710d87",
+      "address": "0x993d0903f45376c0746572Af69f9577179A2A350",
+      "runtimeBytes": 15173,
+      "codeHash": "0x51a0da98cd060661bf462a690e76fdd8654c11b212c0ced381ef1fdb1fffebec",
       "executableMatches": true,
       "balanceWei": "0",
-      "escrowContract": "0xf9DD777185da559aDadbf298092DE7e6A050a93E",
+      "escrowContract": "0xECDaAeA92cdecdaA557271aA8810e44a80FFe175",
       "CONFIGURATOR": "0x3406584CCD8cc2fa38BfD3ece96d5dD4371B0040",
       "gigCount": "0"
     },
     "escrow": {
-      "address": "0xf9DD777185da559aDadbf298092DE7e6A050a93E",
-      "runtimeBytes": 9688,
-      "codeHash": "0x5b10a95613e144d08664933ac7781073c617aaedb9c0c53a4b2c791f5552596b",
+      "address": "0xECDaAeA92cdecdaA557271aA8810e44a80FFe175",
+      "runtimeBytes": 13431,
+      "codeHash": "0xcb2829208d8c1c7bd1f20423bdd471682529ebdf690724c033dd171d43c9f14e",
       "executableMatches": true,
       "balanceWei": "0",
-      "GIG_BOARD": "0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A",
+      "GIG_BOARD": "0x993d0903f45376c0746572Af69f9577179A2A350",
       "escrowCount": "0"
     }
   }

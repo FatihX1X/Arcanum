@@ -35,11 +35,13 @@ import {
 import { isAddress, zeroAddress } from 'viem';
 import { arcAddEthereumChainParams, arcNetwork, transactionUrl } from '../lib/chain';
 import { useRecentMailbox } from '../lib/pagedReads';
+import { sourceKey } from '../lib/legacy';
 import { bridgeChainById } from '../lib/bridgeChains';
 import {
   arcanumMessengerAbi,
   arcanumMessengerAddress,
   isArcanumMessengerConfigured,
+  legacyMessengerAddress,
   messageFeeLabel,
   privateMessageFee,
   publicMessageFee,
@@ -54,6 +56,7 @@ import {
   importEncryptionKey,
   isEncryptionKeyUnlocked,
   assertPrivatePayloadV3,
+  storedEncryptionPublicKey,
   unlockEncryptionKey,
 } from '../lib/crypto';
 import AgentMessages from './AgentMessages';
@@ -102,6 +105,8 @@ const ArcanumHistory = dynamic(() => import('./ArcanumHistory'), {
 
 type PrivacyMode = 'private' | 'public';
 type KeyModalMode = 'unlock' | 'register' | 'export' | 'import' | null;
+/** Key registered on the previous Messenger but not on the live one: none, ready (same key in this browser), mismatch, noLocal. */
+type KeyMigration = 'none' | 'ready' | 'mismatch' | 'noLocal';
 type TransactionStep = 'idle' | 'preparing' | 'wallet' | 'pending' | 'success' | 'error';
 type EthereumProvider = {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -111,10 +116,13 @@ type ProviderError = {
   message?: string;
 };
 
+/** A direct message from the live Messenger, or (legacy) read-only from the previous one. */
+type DisplayMessage = ChainMessage & { legacy?: boolean };
+
 type Conversation = {
   address: `0x${string}`;
-  messages: ChainMessage[];
-  latest: ChainMessage;
+  messages: DisplayMessage[];
+  latest: DisplayMessage;
 };
 
 function short(address: string) {
@@ -132,7 +140,7 @@ function time(value: bigint, language: Language) {
   return value === BigInt(0) ? '-' : new Date(Number(value) * 1000).toLocaleString(language === 'tr' ? 'tr-TR' : 'en-US');
 }
 
-function conversationsFor(messages: ChainMessage[], viewer?: `0x${string}`) {
+function conversationsFor(messages: DisplayMessage[], viewer?: `0x${string}`) {
   if (!viewer) {
     return [];
   }
@@ -208,6 +216,7 @@ export default function WalletConnect() {
   const [autoSwitchedFor, setAutoSwitchedFor] = useState('');
   const [localKeyStored, setLocalKeyStored] = useState(false);
   const [localKeyUnlocked, setLocalKeyUnlocked] = useState(false);
+  const [localPublicKey, setLocalPublicKey] = useState<string | null>(null);
   const [keyModalMode, setKeyModalMode] = useState<KeyModalMode>(null);
   const [keyModalPassphrase, setKeyModalPassphrase] = useState('');
   const [keyModalFile, setKeyModalFile] = useState<File | null>(null);
@@ -239,6 +248,14 @@ export default function WalletConnect() {
     query: { enabled: messageReadsEnabled && isConnected && isCorrectChain && isArcanumMessengerConfigured && privacy === 'private' && recipientValid },
   });
 
+  const { data: legacyOwnKey } = useReadContract({
+    address: legacyMessengerAddress ?? zeroAddress,
+    abi: arcanumMessengerAbi,
+    functionName: 'encryptionKeys',
+    args: [connectedAddress],
+    query: { enabled: isConnected && isCorrectChain && Boolean(legacyMessengerAddress) },
+  });
+
   // Paged reads: the unpaginated getInbox/getOutbox can be pushed past RPC gas limits by spam (BugPoCer 6.2.2).
   const mailbox = useRecentMailbox<ChainMessage>(
     { address: arcanumMessengerAddress, abi: arcanumMessengerAbi },
@@ -247,11 +264,25 @@ export default function WalletConnect() {
   );
   const { data: inboxMessages, refetch: refetchInbox, isFetching: inboxFetching } = mailbox.inbox;
   const { data: sentMessages, refetch: refetchSent, isFetching: sentFetching } = mailbox.outbox;
+  // History of the previous Messenger, read-only. New messages always go to the live contract.
+  const legacyMailbox = useRecentMailbox<ChainMessage>(
+    { address: legacyMessengerAddress ?? zeroAddress, abi: arcanumMessengerAbi },
+    address,
+    messageReadsEnabled && isConnected && isCorrectChain && Boolean(legacyMessengerAddress),
+  );
+  const legacyInboxMessages = legacyMailbox.inbox.data;
+  const legacySentMessages = legacyMailbox.outbox.data;
+  const refetchLegacy = legacyMailbox.inbox.refetch;
+  const legacyFetching = legacyMailbox.inbox.isFetching;
 
   const receipt = useWaitForTransactionReceipt({ hash: pendingHash, query: { enabled: Boolean(pendingHash) } });
   const inbox = useMemo(() => [...(((inboxMessages ?? []) as ChainMessage[]))].sort(byTimeAsc).reverse(), [inboxMessages]);
   const sent = useMemo(() => [...(((sentMessages ?? []) as ChainMessage[]))].sort(byTimeAsc).reverse(), [sentMessages]);
-  const allMessages = useMemo(() => [...inbox, ...sent], [inbox, sent]);
+  const legacyMessages = useMemo<DisplayMessage[]>(
+    () => [...((legacyInboxMessages ?? []) as ChainMessage[]), ...((legacySentMessages ?? []) as ChainMessage[])].map((item) => ({ ...item, legacy: true })),
+    [legacyInboxMessages, legacySentMessages],
+  );
+  const allMessages = useMemo<DisplayMessage[]>(() => [...inbox, ...sent, ...legacyMessages], [inbox, legacyMessages, sent]);
   const conversations = useMemo(() => conversationsFor(allMessages, address), [allMessages, address]);
   const filteredConversations = useMemo(() => {
     const query = conversationSearch.trim().toLowerCase();
@@ -264,6 +295,14 @@ export default function WalletConnect() {
   const activeConversation = conversations.find((conversation) => conversation.address.toLowerCase() === activeRecipient.toLowerCase());
   const activeMessages = activeConversation?.messages ?? [];
   const hasOwnKey = String(ownKey ?? '').length > 0;
+  const legacyKey = String(legacyOwnKey ?? '');
+  const keyMigration: KeyMigration = hasOwnKey || !legacyKey
+    ? 'none'
+    : !localPublicKey ? 'noLocal' : localPublicKey === legacyKey ? 'ready' : 'mismatch';
+  // Key Center opens where the user can act: import a backup first when the old key is not in this browser.
+  const keyCenterMode: Exclude<KeyModalMode, null> = hasOwnKey
+    ? (localKeyStored ? 'unlock' : 'import')
+    : keyMigration === 'noLocal' ? 'import' : 'register';
   const privateRecipientMissing = privacy === 'private' && recipientValid && !recipientKey;
   const canSend =
     isConnected &&
@@ -281,11 +320,13 @@ export default function WalletConnect() {
     if (!address) {
       setLocalKeyStored(false);
       setLocalKeyUnlocked(false);
+      setLocalPublicKey(null);
       return;
     }
 
     setLocalKeyStored(hasStoredEncryptionKey(address));
     setLocalKeyUnlocked(isEncryptionKeyUnlocked(address));
+    setLocalPublicKey(storedEncryptionPublicKey(address));
   }, [address]);
 
   const switchToArc = useCallback(async () => {
@@ -356,7 +397,8 @@ export default function WalletConnect() {
       return;
     }
 
-    setStatus(t.status.success);
+    // Key registrations confirm here too: only a sent message says a message was written.
+    setStatus(pendingRecipient ? t.status.success : t.status.confirmed);
     setTxStep('success');
     setMessage('');
     setPendingHash(undefined);
@@ -368,7 +410,7 @@ export default function WalletConnect() {
     void refetchInbox();
     void refetchSent();
     void refetchOwnKey();
-  }, [pendingRecipient, receipt.isSuccess, refetchInbox, refetchOwnKey, refetchSent, t.status.success]);
+  }, [pendingRecipient, receipt.isSuccess, refetchInbox, refetchOwnKey, refetchSent, t.status.confirmed, t.status.success]);
 
   useEffect(() => {
     if (!receipt.isError || !receipt.error) {
@@ -379,6 +421,11 @@ export default function WalletConnect() {
     setStatus(t.status.failed);
     setFlowError(readableError(receipt.error, t));
   }, [receipt.error, receipt.isError, t]);
+
+  // Uppercase labels follow the page language (Turkish dotted İ only in Turkish).
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
 
   function setLanguage(next: Language) {
     setLanguageState(next);
@@ -420,7 +467,7 @@ export default function WalletConnect() {
       return;
     }
 
-    await Promise.all([refetchInbox(), refetchSent()]);
+    await Promise.all([refetchInbox(), refetchSent(), legacyMessengerAddress ? refetchLegacy() : undefined]);
   }
 
   async function runKeyModalAction(event: FormEvent<HTMLFormElement>) {
@@ -481,7 +528,8 @@ export default function WalletConnect() {
       if (keyModalMode === 'import' && keyModalFile) {
         const imported = await importEncryptionKey(address, await keyModalFile.text(), keyModalPassphrase);
         const latestOwnKey = await refetchOwnKey();
-        const chainKey = String(latestOwnKey.data ?? ownKey ?? '');
+        // Before the key is re-registered, compare the backup with the key on the previous Messenger.
+        const chainKey = String(latestOwnKey.data ?? ownKey ?? '') || legacyKey;
         const matchesOnChain = !chainKey || chainKey === imported.publicKey;
         refreshLocalKeyStatus();
         setTxStep(matchesOnChain ? 'success' : 'error');
@@ -504,6 +552,34 @@ export default function WalletConnect() {
       setFlowError(readableError(error, t));
     } finally {
       setKeyActionPending(false);
+    }
+  }
+
+  // Registers the key already stored in this browser on the live Messenger. No passphrase, no new key.
+  async function migrateKey() {
+    if (!address || !localPublicKey || hasOwnKey || keyActionPending || isWritePending) {
+      return;
+    }
+
+    try {
+      setFlowError('');
+      setTxStep('wallet');
+      setStatus(t.status.wallet);
+      const hash = await writeContractAsync({
+        address: arcanumMessengerAddress,
+        abi: arcanumMessengerAbi,
+        functionName: 'registerEncryptionKey',
+        args: [localPublicKey],
+      });
+      setPendingHash(hash);
+      setLastHash(hash);
+      setTxStep('pending');
+      setStatus(t.status.keyPending);
+      setKeyModalMode(null);
+    } catch (error) {
+      setTxStep('error');
+      setStatus(t.status.keyFailed);
+      setFlowError(readableError(error, t));
     }
   }
 
@@ -621,12 +697,16 @@ export default function WalletConnect() {
             hasLocalKey={localKeyStored}
             localUnlocked={localKeyUnlocked}
             onView={chooseView}
-            onKeyCenter={() => openKeyModal(hasOwnKey ? (localKeyStored ? 'unlock' : 'import') : 'register')}
+            onKeyCenter={() => openKeyModal(keyCenterMode)}
           />
         </div>
       ) : null}
 
       <TransactionTimeline t={t} step={txStep} status={status} errors={errors} txUrl={txUrl} />
+
+      {view === 'dm' && keyMigration !== 'none' ? (
+        <KeyMigrationNotice t={t} state={keyMigration} pending={isWritePending || Boolean(pendingHash)} onMigrate={() => void migrateKey()} onImport={() => openKeyModal('import')} />
+      ) : null}
 
       {!isArcanumMessengerConfigured ? <Empty title={t.common.unavailable} body={arcanumMessengerAddress} /> : null}
 
@@ -644,7 +724,7 @@ export default function WalletConnect() {
             hasLocalKey={localKeyStored}
             localUnlocked={localKeyUnlocked}
             onView={chooseView}
-            onKeyCenter={() => openKeyModal(hasOwnKey ? (localKeyStored ? 'unlock' : 'import') : 'register')}
+            onKeyCenter={() => openKeyModal(keyCenterMode)}
           />
         </div>
 
@@ -668,7 +748,7 @@ export default function WalletConnect() {
             isWritePending={isWritePending}
             canSend={canSend && !privateRecipientMissing}
             privateRecipientMissing={privateRecipientMissing}
-            inboxFetching={inboxFetching}
+            inboxFetching={inboxFetching || legacyFetching}
             sentFetching={sentFetching}
             hasOwnKey={hasOwnKey}
             hasLocalKey={localKeyStored}
@@ -706,7 +786,7 @@ export default function WalletConnect() {
           </BridgeErrorBoundary>
         ) : null}
 
-        {view === 'escrow' ? <ArcanumEscrow language={language} onOpenKeyCenter={() => openKeyModal(hasOwnKey ? (localKeyStored ? 'unlock' : 'import') : 'register')} /> : null}
+        {view === 'escrow' ? <ArcanumEscrow language={language} onOpenKeyCenter={() => openKeyModal(keyCenterMode)} /> : null}
 
         {view === 'history' ? <ArcanumHistory language={language} /> : null}
 
@@ -722,7 +802,9 @@ export default function WalletConnect() {
         hasOwnKey={hasOwnKey}
         hasLocalKey={localKeyStored}
         localUnlocked={localKeyUnlocked}
+        keyMigration={keyMigration}
         pending={keyActionPending || isWritePending}
+        onMigrate={() => void migrateKey()}
         onClose={closeKeyModal}
         onPassphrase={setKeyModalPassphrase}
         onFile={setKeyModalFile}
@@ -781,7 +863,7 @@ function DirectMessagesView({
   activeRecipient: string;
   recipientValid: boolean;
   recipientSelf: boolean;
-  activeMessages: ChainMessage[];
+  activeMessages: DisplayMessage[];
   conversationSearch: string;
   newRecipient: string;
   privacy: PrivacyMode;
@@ -969,6 +1051,7 @@ function ConversationButton({
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Pill tone={conversation.latest.isPrivate ? 'success' : 'info'} label={conversation.latest.isPrivate ? t.common.private : t.common.public} />
         <span className="rounded-md border border-zinc-800 px-2 py-1 text-[11px] text-zinc-500">#{conversation.latest.id.toString()}</span>
+        {conversation.messages.every((item) => item.legacy) ? <Pill tone="warning" icon={<Archive size={12} />} label={t.common.legacy} /> : null}
         {pending ? <Pill tone="warning" icon={<Clock3 size={12} />} label={t.dm.pendingHint} /> : null}
       </div>
     </button>
@@ -1008,7 +1091,7 @@ function ChatPanel({
   activeRecipient: string;
   recipientValid: boolean;
   recipientSelf: boolean;
-  messages: ChainMessage[];
+  messages: DisplayMessage[];
   privacy: PrivacyMode;
   message: string;
   isWritePending: boolean;
@@ -1072,7 +1155,7 @@ function ChatPanel({
         {isCorrectChain && !hasValidPeer ? <Empty title={t.dm.empty} body={t.dm.choose} /> : null}
         {isCorrectChain && hasValidPeer && messages.length === 0 ? <Empty title={t.dm.newConversation} body={t.dm.choose} /> : null}
         {isCorrectChain && messages.map((item) => (
-          <MessageBubble key={item.id.toString()} message={item} viewer={viewer} language={language} t={t} />
+          <MessageBubble key={sourceKey(item.legacy, item.id)} message={item} viewer={viewer} language={language} t={t} />
         ))}
       </div>
 
@@ -1230,7 +1313,9 @@ function KeyCenterModal({
   hasOwnKey,
   hasLocalKey,
   localUnlocked,
+  keyMigration,
   pending,
+  onMigrate,
   onClose,
   onPassphrase,
   onFile,
@@ -1244,7 +1329,9 @@ function KeyCenterModal({
   hasOwnKey: boolean;
   hasLocalKey: boolean;
   localUnlocked: boolean;
+  keyMigration: KeyMigration;
   pending: boolean;
+  onMigrate: () => void;
   onClose: () => void;
   onPassphrase: (value: string) => void;
   onFile: (file: File | null) => void;
@@ -1278,6 +1365,10 @@ function KeyCenterModal({
             <X size={16} />
           </button>
         </div>
+
+        {keyMigration !== 'none' ? (
+          <KeyMigrationNotice t={t} state={keyMigration} pending={pending} onMigrate={onMigrate} onImport={() => onMode('import')} />
+        ) : null}
 
         <div className="mt-5 grid gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-sm">
           <div className="flex items-center justify-between gap-3">
@@ -1336,12 +1427,53 @@ function KeyCenterModal({
   );
 }
 
-function MessageBubble({ message, viewer, language, t }: { message: ChainMessage; viewer?: `0x${string}`; language: Language; t: (typeof copy)[Language] }) {
+function KeyMigrationNotice({
+  t,
+  state,
+  pending,
+  onMigrate,
+  onImport,
+}: {
+  t: (typeof copy)[Language];
+  state: Exclude<KeyMigration, 'none'>;
+  pending: boolean;
+  onMigrate: () => void;
+  onImport: () => void;
+}) {
+  return (
+    <div className="mt-4 rounded-lg border border-amber-300/25 bg-amber-300/10 p-3 text-sm text-amber-100" role="status">
+      <div className="flex items-start gap-2">
+        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-200" />
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold text-amber-100">{t.key.migrateTitle}</p>
+          <p className="mt-1 leading-6 text-amber-100/80">{state === 'noLocal' ? t.key.migrateNoLocal : t.key.migrateBody}</p>
+          {state === 'mismatch' ? <p className="mt-2 leading-6 text-amber-200">{t.key.migrateMismatch}</p> : null}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {state === 'noLocal' ? (
+              <button type="button" onClick={onImport} disabled={pending} className="btn-ghost h-9 px-3 text-xs">
+                <Upload size={14} />
+                {t.key.import}
+              </button>
+            ) : (
+              <button type="button" onClick={onMigrate} disabled={pending} className="btn-primary h-9 px-3 text-xs">
+                <KeyRound size={14} />
+                {t.key.migrateAction}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MessageBubble({ message, viewer, language, t }: { message: DisplayMessage; viewer?: `0x${string}`; language: Language; t: (typeof copy)[Language] }) {
   const outgoing = viewer ? message.sender.toLowerCase() === viewer.toLowerCase() : false;
   return (
     <article className={`message-bubble max-w-[88%] rounded-lg border px-3 py-2 ${outgoing ? 'message-bubble-outgoing ml-auto border-emerald-400/25 bg-emerald-400/10' : 'mr-auto border-zinc-800 bg-zinc-900'}`}>
       <MessageText message={message} viewer={viewer} t={t} />
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2 text-[11px] text-zinc-500">
+        {message.legacy ? <span title={t.common.legacyHint}><Pill tone="warning" icon={<Archive size={12} />} label={t.common.legacy} /></span> : null}
         <Pill tone={message.isPrivate ? 'success' : 'info'} label={message.isPrivate ? t.common.private : t.common.public} />
         <span>{time(message.timestamp, language)}</span>
         <span>#{message.id.toString()}</span>

@@ -89,6 +89,7 @@ export default function BulkSender({ language }: { language: Language }) {
   const chainId = useChainId();
   const isCorrectChain = chainId === arcNetwork.id;
   const balance = useBalance({ address, chainId: arcNetwork.id, query: { enabled: Boolean(address) } });
+  const refetchBalance = balance.refetch;
   const publicClient = usePublicClient({ chainId: arcNetwork.id });
   const { writeContractAsync, isPending: walletPending } = useWriteContract();
   const [hash, setHash] = useState<`0x${string}` | undefined>();
@@ -108,8 +109,9 @@ export default function BulkSender({ language }: { language: Language }) {
       setReviewOpen(false);
       setRows([newRow(), newRow()]);
       setPaste('');
+      void refetchBalance();
     }
-  }, [copy.confirmed, receipt.isSuccess]);
+  }, [copy.confirmed, receipt.isSuccess, refetchBalance]);
 
   function updateRow(id: number, key: 'address' | 'amount', value: string) {
     setRows((current) => current.map((row) => row.id === id ? { ...row, [key]: value } : row));

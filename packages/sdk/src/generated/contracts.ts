@@ -3887,6 +3887,31 @@ export const escrowAbi = [
         "type": "uint256"
       },
       {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "payerAmount",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "providerAmount",
+        "type": "uint256"
+      }
+    ],
+    "name": "DisputeTimedOut",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "escrowId",
+        "type": "uint256"
+      },
+      {
         "indexed": true,
         "internalType": "address",
         "name": "openedBy",
@@ -4140,6 +4165,19 @@ export const escrowAbi = [
   },
   {
     "inputs": [],
+    "name": "DISPUTE_TIMEOUT",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "GIG_BOARD",
     "outputs": [
       {
@@ -4204,6 +4242,19 @@ export const escrowAbi = [
       }
     ],
     "name": "agreeSettlement",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "escrowId",
+        "type": "uint256"
+      }
+    ],
+    "name": "claimTimeoutSplit",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -4765,15 +4816,28 @@ export const escrowAbi = [
   }
 ] as const satisfies Abi;
 
+export type ArcanumContractKey = 'messenger' | 'agents' | 'groups' | 'bulkSender' | 'gigBoard' | 'escrow';
+export type ArcanumDeploymentEntry = { readonly address: Address; readonly blockNumber: bigint };
+
 export const arcMainnetDeployments = {
   chainId: 5042,
-  messenger: { address: '0xC0043A981650ed85ae89f1c2f60E826D39aC365e' as Address, blockNumber: 21380701n },
-  agents: { address: '0x2AB26Cf3216852c89BcEea8AAd16e2b96E628108' as Address, blockNumber: 21380704n },
-  groups: { address: '0x6bB716DB0bce5aFA206C93246d8764D17CE456aD' as Address, blockNumber: 21380706n },
-  bulkSender: { address: '0xD0aFc0209547986D777CA345aE7ee5F8fcd741D7' as Address, blockNumber: 21380709n },
-  gigBoard: { address: '0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A' as Address, blockNumber: 21380711n },
-  escrow: { address: '0xf9DD777185da559aDadbf298092DE7e6A050a93E' as Address, blockNumber: 21380714n },
+  messenger: { address: '0xD1B9D190fC8F86c94E35B7a02Bf8E9d048832Cea' as Address, blockNumber: 36982521n },
+  agents: { address: '0xF45Ea93e280A988695B83ac151B9C9534852B982' as Address, blockNumber: 36982524n },
+  groups: { address: '0x645ba959EaF90522D33b26C14746cD8FB9bD5740' as Address, blockNumber: 36982527n },
+  bulkSender: { address: '0x595f7d521e30dd8FDD9E0130e778ce1E63e909A0' as Address, blockNumber: 36982530n },
+  gigBoard: { address: '0x993d0903f45376c0746572Af69f9577179A2A350' as Address, blockNumber: 36982533n },
+  escrow: { address: '0xECDaAeA92cdecdaA557271aA8810e44a80FFe175' as Address, blockNumber: 36982536n },
 } as const;
+
+/** Earlier mainnet suite, read-only: the app shows its history but never writes to it. */
+export const arcMainnetLegacyDeployments: Partial<Record<ArcanumContractKey, ArcanumDeploymentEntry>> = {
+  messenger: { address: '0xC0043A981650ed85ae89f1c2f60E826D39aC365e', blockNumber: 21380701n },
+  agents: { address: '0x2AB26Cf3216852c89BcEea8AAd16e2b96E628108', blockNumber: 21380704n },
+  groups: { address: '0x6bB716DB0bce5aFA206C93246d8764D17CE456aD', blockNumber: 21380706n },
+  bulkSender: { address: '0xD0aFc0209547986D777CA345aE7ee5F8fcd741D7', blockNumber: 21380709n },
+  gigBoard: { address: '0xE238054755B41cA6bDe7C848F9b3e92BCEE22b4A', blockNumber: 21380711n },
+  escrow: { address: '0xf9DD777185da559aDadbf298092DE7e6A050a93E', blockNumber: 21380714n },
+};
 
 export const arcanumContracts = {
   messenger: { ...arcMainnetDeployments.messenger, abi: messengerAbi },

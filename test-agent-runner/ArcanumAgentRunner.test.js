@@ -55,3 +55,25 @@ test('rejects escrow funding when the Circle wallet is not payer', async () => {
   const { runner } = runnerFixture({ proposal });
   await assert.rejects(() => runner.fundEscrow({ proposalId: '9' }), /Only the proposal payer/);
 });
+
+test('defaults to the live contract addresses from the SDK manifest', () => {
+  const { DEFAULTS } = require('../scripts/arcanum-agent-lib');
+  const manifest = require('../deployments/arcMainnet.json');
+  assert.equal(DEFAULTS.agentsAddress.toLowerCase(), manifest.agents.address.toLowerCase());
+  assert.equal(DEFAULTS.gigBoardAddress.toLowerCase(), manifest.gigBoard.address.toLowerCase());
+  assert.equal(DEFAULTS.escrowAddress.toLowerCase(), manifest.escrow.address.toLowerCase());
+  assert.equal(DEFAULTS.rpcUrl, 'https://rpc.mainnet.arc.io');
+});
+
+test('never treats a live address as legacy and upgrades saved legacy addresses', () => {
+  const { DEFAULTS, LEGACY_ADDRESSES, isLegacyAddress, upgradeLegacyConfig } = require('../scripts/arcanum-agent-lib');
+  for (const field of ['agentsAddress', 'gigBoardAddress', 'escrowAddress']) assert.equal(isLegacyAddress(DEFAULTS[field]), false);
+  const unchanged = upgradeLegacyConfig({ ...DEFAULTS });
+  assert.deepEqual(unchanged.upgraded, []);
+  const [legacyAddress, key] = [...LEGACY_ADDRESSES.entries()].find(([, name]) => ['agents', 'gigBoard', 'escrow'].includes(name)) || [];
+  if (!legacyAddress) return; // nothing archived yet: the manifest's live suite is still the only one
+  const field = `${key}Address`;
+  const { config, upgraded } = upgradeLegacyConfig({ ...DEFAULTS, [field]: legacyAddress });
+  assert.equal(config[field], DEFAULTS[field]);
+  assert.equal(upgraded.length, 1);
+});

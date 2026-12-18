@@ -11,14 +11,27 @@ async function deploymentContext(hre) {
   return { chainId: actual, manifest };
 }
 
+function sameAddress(a, b) {
+  return typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+}
+
+// A recorded contract may be replaced only when the manifest already archives it under `legacy`
+// (so the app keeps reading its history) and the operator opts in with ARCANUM_REDEPLOY=1.
 async function requireMissing(hre, keys) {
   const context = await deploymentContext(hre);
+  const redeploy = process.env.ARCANUM_REDEPLOY === '1';
   for (const key of keys) {
     const entry = context.manifest?.[key];
     if (!entry) continue;
     const code = await hre.ethers.provider.getCode(entry.address);
-    if (code !== '0x') throw new Error(`${key} already deployed at ${entry.address}; refusing duplicate deployment`);
-    throw new Error(`${key} is recorded at ${entry.address} but has no code; investigate before deploying`);
+    if (code === '0x') throw new Error(`${key} is recorded at ${entry.address} but has no code; investigate before deploying`);
+    const archived = sameAddress(context.manifest?.legacy?.[key]?.address, entry.address);
+    if (archived && redeploy) {
+      console.log(`${key} at ${entry.address} is archived as legacy; deploying its replacement.`);
+      continue;
+    }
+    if (archived) throw new Error(`${key} already deployed at ${entry.address} (archived as legacy); refusing duplicate deployment unless ARCANUM_REDEPLOY=1`);
+    throw new Error(`${key} already deployed at ${entry.address}; refusing duplicate deployment`);
   }
   return context;
 }

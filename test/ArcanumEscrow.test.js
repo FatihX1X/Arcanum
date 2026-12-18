@@ -211,4 +211,127 @@ describe('ArcanumEscrow', function () {
     await escrow.connect(other).resolveDispute(0, true, ethers.id('r'), 'ipfs://r');
     expect((await escrow.getEscrow(0)).status).to.equal(1);
   });
+  describe('dispute timeout split (F-01)', function () {
+    const DAY = 24 * 60 * 60;
+
+    async function increaseTime(seconds) {
+      await network.provider.send('evm_increaseTime', [seconds]);
+      await network.provider.send('evm_mine');
+    }
+
+    async function disputedFixture(amountOverride) {
+      const fixture = await deployFixture();
+      if (amountOverride !== undefined) {
+        // fresh proposal with a different amount: withdraw the accepted one and propose again
+        await fixture.board.connect(fixture.responder).withdrawProposal(0);
+        await fixture.board.connect(fixture.responder).proposeTerms(0, amountOverride, 7, fixture.arbiter.address, fixture.termsHash, 'note');
+        await fixture.board.connect(fixture.creator).acceptProposal(1);
+        await fixture.escrow.connect(fixture.payer).fundProposal(1, { value: amountOverride });
+        fixture.amount = amountOverride;
+      } else {
+        await fund(fixture);
+      }
+      await fixture.escrow.connect(fixture.provider).openDispute(0, ethers.id('evidence'), 'ipfs://evidence');
+      return fixture;
+    }
+
+    it('reverts before 30 days and splits an even amount equally after', async function () {
+      const { board, escrow, payer, provider, amount } = await disputedFixture();
+      expect(await escrow.DISPUTE_TIMEOUT()).to.equal(30n * BigInt(DAY));
+      await increaseTime(30 * DAY - 10);
+      await expect(escrow.connect(payer).claimTimeoutSplit(0)).to.be.revertedWith('DISPUTE_TIMEOUT_ACTIVE');
+      await increaseTime(10);
+      const half = amount / 2n;
+      const tx = await escrow.connect(payer).claimTimeoutSplit(0);
+      await expect(tx).to.emit(escrow, 'DisputeTimedOut').withArgs(0, half, half);
+      await expect(tx).to.changeEtherBalances([escrow, payer, provider], [-amount, half, half]);
+      expect((await escrow.getEscrow(0)).status).to.equal(4);
+      expect((await board.getGig(0)).status).to.equal(2);
+      const closedEvents = await board.queryFilter(board.filters.GigClosed());
+      expect(closedEvents).to.have.length(1);
+      const [closed] = closedEvents;
+      expect(closed.args.finalEscrowStatus).to.equal(4);
+    });
+
+    it('gives the odd unit of an odd amount to the payer', async function () {
+      const odd = ethers.parseEther('12') + 1n;
+      const { escrow, payer, provider } = await disputedFixture(odd);
+      await increaseTime(30 * DAY);
+      const providerShare = odd / 2n;
+      const payerShare = odd - providerShare;
+      expect(payerShare).to.equal(providerShare + 1n);
+      const tx = await escrow.connect(provider).claimTimeoutSplit(0);
+      await expect(tx).to.emit(escrow, 'DisputeTimedOut').withArgs(0, payerShare, providerShare);
+      await expect(tx).to.changeEtherBalances([escrow, payer, provider], [-odd, payerShare, providerShare]);
+    });
+
+    it('rejects callers other than the payer and provider', async function () {
+      const { escrow, arbiter, other } = await disputedFixture();
+      await increaseTime(30 * DAY);
+      await expect(escrow.connect(other).claimTimeoutSplit(0)).to.be.revertedWith('ESCROW_PARTY_REQUIRED');
+      await expect(escrow.connect(arbiter).claimTimeoutSplit(0)).to.be.revertedWith('ESCROW_PARTY_REQUIRED');
+    });
+
+    it('only splits a disputed escrow', async function () {
+      const fixture = await deployFixture();
+      await fund(fixture);
+      await increaseTime(90 * DAY);
+      await expect(fixture.escrow.connect(fixture.payer).claimTimeoutSplit(0)).to.be.revertedWith('ESCROW_NOT_DISPUTED');
+    });
+
+    it('credits the share of a recipient that rejects the payout', async function () {
+      const { board, escrow, receiver, payer, amount } = await deployReceiverFixture();
+      const receiverAddress = await receiver.getAddress();
+      await receiver.configureReceiver(await escrow.getAddress(), 0, true, false);
+      await escrow.connect(payer).openDispute(0, ethers.id('evidence'), 'ipfs://evidence');
+      await increaseTime(30 * DAY);
+      const half = amount / 2n;
+      const tx = await escrow.connect(payer).claimTimeoutSplit(0);
+      await expect(tx).to.emit(escrow, 'PayoutCredited').withArgs(0, receiverAddress, half);
+      await expect(tx).to.changeEtherBalance(payer, amount - half);
+      expect(await escrow.pendingWithdrawals(receiverAddress)).to.equal(half);
+      expect(await ethers.provider.getBalance(await escrow.getAddress())).to.equal(half);
+      expect((await board.getGig(0)).status).to.equal(2);
+    });
+
+    it('restarts the timeout when the arbiter is replaced', async function () {
+      const { escrow, payer, provider, other } = await disputedFixture();
+      await increaseTime(14 * DAY);
+      await escrow.connect(payer).proposeArbiter(0, other.address);
+      await escrow.connect(provider).proposeArbiter(0, other.address);
+      const replacedAt = (await ethers.provider.getBlock('latest')).timestamp;
+      expect(await escrow.disputeOpenedAt(0)).to.equal(replacedAt);
+
+      await increaseTime(16 * DAY + 60); // 30 days after the dispute, but only 16 after the replacement
+      await expect(escrow.connect(payer).claimTimeoutSplit(0)).to.be.revertedWith('DISPUTE_TIMEOUT_ACTIVE');
+      await increaseTime(14 * DAY);
+      await expect(escrow.connect(payer).claimTimeoutSplit(0)).to.emit(escrow, 'DisputeTimedOut');
+    });
+
+    it('blocks resolveDispute, agreeSettlement, release and refund after the split', async function () {
+      const { escrow, payer, provider, arbiter } = await disputedFixture();
+      await increaseTime(30 * DAY);
+      await escrow.connect(provider).claimTimeoutSplit(0);
+      await expect(escrow.connect(arbiter).resolveDispute(0, true, ethers.id('r'), 'ipfs://r')).to.be.revertedWith('ESCROW_NOT_DISPUTED');
+      await expect(escrow.connect(payer).agreeSettlement(0, true)).to.be.revertedWith('ESCROW_NOT_DISPUTED');
+      await expect(escrow.connect(payer).release(0)).to.be.revertedWith('ESCROW_NOT_LOCKED');
+      await expect(escrow.connect(provider).refund(0)).to.be.revertedWith('ESCROW_NOT_LOCKED');
+      await expect(escrow.connect(payer).claimTimeoutSplit(0)).to.be.revertedWith('ESCROW_NOT_DISPUTED');
+    });
+
+    it('lets the arbiter resolve and the parties agree after the timeout until someone splits', async function () {
+      const resolved = await disputedFixture();
+      await increaseTime(45 * DAY);
+      await expect(resolved.escrow.connect(resolved.arbiter).resolveDispute(0, false, ethers.id('r'), 'ipfs://r'))
+        .to.changeEtherBalance(resolved.payer, resolved.amount);
+      await expect(resolved.escrow.connect(resolved.payer).claimTimeoutSplit(0)).to.be.revertedWith('ESCROW_NOT_DISPUTED');
+
+      const agreed = await disputedFixture();
+      await increaseTime(45 * DAY);
+      await agreed.escrow.connect(agreed.payer).agreeSettlement(0, true);
+      await expect(agreed.escrow.connect(agreed.provider).agreeSettlement(0, true))
+        .to.changeEtherBalance(agreed.provider, agreed.amount);
+      expect((await agreed.escrow.getEscrow(0)).status).to.equal(1);
+    });
+  });
 });

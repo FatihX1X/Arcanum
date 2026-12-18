@@ -1,11 +1,11 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ExternalLink, KeyRound, Loader2, Plus, RefreshCw, Send, Settings2, ShieldCheck, UsersRound, X } from './PixelIcons';
+import { Archive, CheckCircle2, ExternalLink, KeyRound, Loader2, Plus, RefreshCw, Send, Settings2, ShieldCheck, UsersRound, X } from './PixelIcons';
 import { isAddress } from 'viem';
 import { useAccount, useChainId, usePublicClient, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import { arcNetwork, transactionUrl } from '../lib/chain';
-import { arcanumMessengerAbi, arcanumMessengerAddress } from '../lib/contract';
+import { arcanumMessengerAbi, arcanumMessengerAddress, legacyMessengerAddress } from '../lib/contract';
 import {
   createGroupEncryption,
   createRandomGroupId,
@@ -21,15 +21,22 @@ import {
   groupMessageFee,
   groupMessageFeeLabel,
   isArcanumGroupsConfigured,
+  legacyGroupsAddress,
   type GroupMessageRecord,
   type GroupRecord,
 } from '../lib/groupsContract';
 import { contractHasFunction, readRecentGroupIds } from '../lib/pagedReads';
+import { sourceKey } from '../lib/legacy';
 import { readableRpcError, withRpcRetry } from '../lib/rpc';
 import type { Language } from './arcanumCopy';
 import { Modal } from './ui';
 
 type GroupView = {
+  /** Unique across the live and the legacy contract. */
+  key: string;
+  /** Read-only group from the previous Groups contract. */
+  legacy: boolean;
+  contractAddress: `0x${string}`;
   record: GroupRecord;
   name: string;
   members: `0x${string}`[];
@@ -53,12 +60,17 @@ const text = {
     invalidMembers: 'Enter at least one other valid, unique member address.', tooMany: 'A group can contain at most 25 members.',
     removed: 'You are no longer a current member. Historical messages remain available.',
     rekey: 'Saving members creates a new epoch. New members cannot read old messages and removed members cannot read new ones.',
-    encrypted: 'Encrypted message', owner: 'Owner', memberCount: 'members', groupCount: 'groups', emptyMessages: 'No messages in this group yet.', openExplorer: 'Explorer', select: 'Choose a group to start chatting.',
+    encrypted: 'Encrypted message', owner: 'Owner', memberCount: 'members', memberCountOne: 'member', groupCount: 'groups', emptyMessages: 'No messages in this group yet.', openExplorer: 'Explorer', select: 'Choose a group to start chatting.',
     failed: 'Action failed', close: 'Close', saving: 'Waiting for wallet', noKey: 'Encryption key unavailable for this epoch.',
     rateLimited: 'Arc RPC is busy right now. The request was retried safely; wait a few seconds and try again.',
     leave: 'Leave group', leaveBlock: 'Leave and block owner',
     leaveConfirm: 'Leave this group? It disappears from your list and you can no longer post.',
     leaveBlockConfirm: 'Leave this group and block its owner? The owner will not be able to add you to any group until you unblock them.',
+    memberKeyNotMigrated: "This member's key is not registered on the new version. Ask them to open Key Center and register it again:",
+    memberKeyRequired: "A member's key is not registered on the new version. Ask every member to open Key Center and register it again.",
+    memberBlocked: 'This member has blocked you as a group owner, so you cannot add them:',
+    memberBlockedAny: 'A member has blocked you as a group owner, so you cannot add them.',
+    legacy: 'Old version', legacyReadOnly: 'This group is on the previous contract version. Its history is read-only; create a new group to keep chatting.',
   },
   tr: {
     eyebrow: 'Grup sohbeti', title: 'Şifreli Gruplar', refresh: 'Yenile', empty: 'Henüz şifreli grup yok.',
@@ -73,12 +85,17 @@ const text = {
     invalidMembers: 'En az bir farklı, geçerli ve benzersiz üye adresi girin.', tooMany: 'Bir grupta en fazla 25 üye olabilir.',
     removed: 'Artık güncel üye değilsiniz. Geçmiş mesajlara erişiminiz sürer.',
     rekey: 'Üyeleri kaydetmek yeni epoch oluşturur. Yeni üyeler geçmişi, çıkarılan üyeler yeni mesajları okuyamaz.',
-    encrypted: 'Şifreli mesaj', owner: 'Sahip', memberCount: 'üye', groupCount: 'grup', emptyMessages: 'Bu grupta henüz mesaj yok.', openExplorer: 'Explorer', select: 'Sohbete başlamak için bir grup seçin.',
+    encrypted: 'Şifreli mesaj', owner: 'Sahip', memberCount: 'üye', memberCountOne: 'üye', groupCount: 'grup', emptyMessages: 'Bu grupta henüz mesaj yok.', openExplorer: 'Explorer', select: 'Sohbete başlamak için bir grup seçin.',
     failed: 'İşlem başarısız', close: 'Kapat', saving: 'Cüzdan bekleniyor', noKey: 'Bu epoch için şifreleme anahtarı yok.',
     rateLimited: 'Arc RPC şu anda yoğun. İstek güvenli biçimde yeniden denendi; birkaç saniye bekleyip tekrar deneyin.',
     leave: 'Gruptan ayrıl', leaveBlock: 'Ayrıl ve sahibini engelle',
     leaveConfirm: 'Bu gruptan ayrılmak istiyor musunuz? Grup listenizden kalkar ve artık mesaj gönderemezsiniz.',
     leaveBlockConfirm: 'Gruptan ayrılıp sahibini engellemek istiyor musunuz? Engeli kaldırana kadar bu kişi sizi hiçbir gruba ekleyemez.',
+    memberKeyNotMigrated: 'Bu üyenin anahtarı yeni sürümde kayıtlı değil. Anahtar Merkezi’nden yeniden kaydetmesini isteyin:',
+    memberKeyRequired: 'Bir üyenin anahtarı yeni sürümde kayıtlı değil. Her üyeden Anahtar Merkezi’nden anahtarını yeniden kaydetmesini isteyin.',
+    memberBlocked: 'Bu üye sizi grup sahibi olarak engelledi, bu yüzden eklenemez:',
+    memberBlockedAny: 'Bir üye sizi grup sahibi olarak engelledi, bu yüzden eklenemez.',
+    legacy: 'Eski sürüm', legacyReadOnly: 'Bu grup önceki kontrat sürümünde. Geçmişi salt okunurdur; sohbete devam etmek için yeni bir grup oluşturun.',
   },
 } as const;
 
@@ -111,7 +128,7 @@ export default function GroupMessages({ language }: { language: Language }) {
   const receipt = useWaitForTransactionReceipt({ hash, chainId: arcNetwork.id });
   const [groups, setGroups] = useState<GroupView[]>([]);
   const [canLeave, setCanLeave] = useState(false);
-  const [selectedId, setSelectedId] = useState<`0x${string}` | ''>('');
+  const [selectedKey, setSelectedKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -121,12 +138,12 @@ export default function GroupMessages({ language }: { language: Language }) {
   const [memberInput, setMemberInput] = useState('');
 
   const isCorrectChain = chainId === arcNetwork.id;
-  const selected = groups.find((group) => group.record.id === selectedId);
+  const selected = groups.find((group) => group.key === selectedKey);
 
-  const readEnvelopeKey = useCallback(async (groupId: `0x${string}`, epoch: number, viewer: `0x${string}`) => {
+  const readEnvelopeKey = useCallback(async (groupId: `0x${string}`, epoch: number, viewer: `0x${string}`, contractAddress: `0x${string}` = arcanumGroupsAddress) => {
     if (!publicClient) return null;
     const envelope = await withRpcRetry(() => publicClient.readContract({
-      address: arcanumGroupsAddress,
+      address: contractAddress,
       abi: arcanumGroupsAbi,
       functionName: 'getKeyEnvelope',
       args: [groupId, BigInt(epoch), viewer],
@@ -134,7 +151,7 @@ export default function GroupMessages({ language }: { language: Language }) {
     if (!envelope) return null;
     return openGroupKeyEnvelope(envelope, viewer, {
       chainId: arcNetwork.id,
-      contractAddress: arcanumGroupsAddress,
+      contractAddress,
       groupId,
       epoch,
     });
@@ -151,17 +168,17 @@ export default function GroupMessages({ language }: { language: Language }) {
     try {
       // Newest groups only, read in pages: anyone can add a registered account to groups, so the full
       // getGroupsFor list can be inflated past RPC gas limits (BugPoCer 6.2.1).
-      const [{ ids }, leaveSupported] = await Promise.all([
-        readRecentGroupIds(publicClient, { address: arcanumGroupsAddress, abi: arcanumGroupsAbi }, address),
-        contractHasFunction(publicClient, arcanumGroupsAddress, 'leaveGroup(bytes32,bool)'),
-      ]);
-      setCanLeave(leaveSupported);
+      const loadGroups = async (contractAddress: `0x${string}`, legacy: boolean) => {
+        // The previous Groups deployment may predate groupCountFor; readRecentGroupIds falls back to getGroupsFor.
+        const { ids } = await readRecentGroupIds(publicClient, { address: contractAddress, abi: arcanumGroupsAbi }, address);
+        return Promise.all(ids.map((groupId) => loadGroup(contractAddress, legacy, groupId)));
+      };
 
-      const loaded = await Promise.all(ids.map(async (groupId): Promise<GroupView> => {
+      const loadGroup = async (contractAddress: `0x${string}`, legacy: boolean, groupId: `0x${string}`): Promise<GroupView> => {
         const [record, members, count] = await Promise.all([
-          withRpcRetry(() => publicClient.readContract({ address: arcanumGroupsAddress, abi: arcanumGroupsAbi, functionName: 'getGroup', args: [groupId] })),
-          withRpcRetry(() => publicClient.readContract({ address: arcanumGroupsAddress, abi: arcanumGroupsAbi, functionName: 'getMembers', args: [groupId] })),
-          withRpcRetry(() => publicClient.readContract({ address: arcanumGroupsAddress, abi: arcanumGroupsAbi, functionName: 'messageCount', args: [groupId] })),
+          withRpcRetry(() => publicClient.readContract({ address: contractAddress, abi: arcanumGroupsAbi, functionName: 'getGroup', args: [groupId] })),
+          withRpcRetry(() => publicClient.readContract({ address: contractAddress, abi: arcanumGroupsAbi, functionName: 'getMembers', args: [groupId] })),
+          withRpcRetry(() => publicClient.readContract({ address: contractAddress, abi: arcanumGroupsAbi, functionName: 'messageCount', args: [groupId] })),
         ]) as [GroupRecord, readonly `0x${string}`[], bigint];
 
         const currentEpoch = Number(record.currentEpoch);
@@ -169,7 +186,7 @@ export default function GroupMessages({ language }: { language: Language }) {
         const keyFor = async (epoch: number) => {
           if (!keyCache.has(epoch)) {
             try {
-              keyCache.set(epoch, await readEnvelopeKey(groupId, epoch, address));
+              keyCache.set(epoch, await readEnvelopeKey(groupId, epoch, address, contractAddress));
             } catch {
               keyCache.set(epoch, null);
             }
@@ -183,7 +200,7 @@ export default function GroupMessages({ language }: { language: Language }) {
           try {
             const metadata = await decryptGroupMetadata(record.encryptedMetadata, currentKey, {
               chainId: arcNetwork.id,
-              contractAddress: arcanumGroupsAddress,
+              contractAddress,
               groupId,
               epoch: currentEpoch,
             });
@@ -196,7 +213,7 @@ export default function GroupMessages({ language }: { language: Language }) {
         const limit = count > 100n ? 100n : count;
         const offset = count > 100n ? count - 100n : 0n;
         const messageRecords = limit === 0n ? [] : await withRpcRetry(() => publicClient.readContract({
-          address: arcanumGroupsAddress,
+          address: contractAddress,
           abi: arcanumGroupsAbi,
           functionName: 'getMessagesPage',
           args: [groupId, offset, limit],
@@ -208,7 +225,7 @@ export default function GroupMessages({ language }: { language: Language }) {
           try {
             const value = await decryptGroupMessage(item.payload, key, {
               chainId: arcNetwork.id,
-              contractAddress: arcanumGroupsAddress,
+              contractAddress,
               groupId,
               epoch: Number(item.epoch),
               sender: item.sender,
@@ -220,16 +237,28 @@ export default function GroupMessages({ language }: { language: Language }) {
         }));
 
         return {
+          key: sourceKey(legacy, groupId),
+          legacy,
+          contractAddress,
           record,
           name,
           members: [...members],
           messages,
           isMember: members.some((member) => member.toLowerCase() === address.toLowerCase()),
         };
-      }));
+      };
+
+      const [live, leaveSupported, legacy] = await Promise.all([
+        loadGroups(arcanumGroupsAddress, false),
+        contractHasFunction(publicClient, arcanumGroupsAddress, 'leaveGroup(bytes32,bool)'),
+        // Old history must never hide the live groups: a failing legacy read only drops the legacy list.
+        legacyGroupsAddress ? loadGroups(legacyGroupsAddress, true).catch(() => [] as GroupView[]) : Promise.resolve([] as GroupView[]),
+      ]);
+      setCanLeave(leaveSupported);
+      const loaded = [...live, ...legacy];
 
       setGroups(loaded);
-      setSelectedId((current) => current && loaded.some((group) => group.record.id === current) ? current : loaded[0]?.record.id ?? '');
+      setSelectedKey((current) => current && loaded.some((group) => group.key === current) ? current : loaded[0]?.key ?? '');
     } catch (cause) {
       setError(readableRpcError(cause, copy.failed, copy.rateLimited));
     } finally {
@@ -262,7 +291,28 @@ export default function GroupMessages({ language }: { language: Language }) {
         functionName: 'encryptionKeys',
         args: [member],
       }), { retries: 4, baseDelayMs: 750 }) as string;
-      if (!publicKey) throw new Error(`${copy.keyMissing} ${short(member)}`);
+      if (!publicKey) {
+        // The Groups contract checks keys on the live Messenger (MEMBER_KEY_REQUIRED). A key that exists only on
+        // the previous Messenger means the member has not re-registered after the redeploy.
+        const legacyMessenger = legacyMessengerAddress;
+        const legacyKey = legacyMessenger ? await withRpcRetry(() => publicClient.readContract({
+          address: legacyMessenger,
+          abi: arcanumMessengerAbi,
+          functionName: 'encryptionKeys',
+          args: [member],
+        })).catch(() => '') as string : '';
+        throw new Error(legacyKey ? `${copy.memberKeyNotMigrated} ${member}` : `${copy.keyMissing} ${short(member)}`);
+      }
+      // The contract refuses a member who blocked this owner (MEMBER_BLOCKED_OWNER); say who before sending.
+      if (address && member.toLowerCase() !== address.toLowerCase()) {
+        const blocked = await withRpcRetry(() => publicClient.readContract({
+          address: arcanumGroupsAddress,
+          abi: arcanumGroupsAbi,
+          functionName: 'blockedGroupOwners',
+          args: [member, address],
+        })).catch(() => false) as boolean;
+        if (blocked) throw new Error(`${copy.memberBlocked} ${member}`);
+      }
       keys.push({ address: member, publicKey });
     }
     return keys;
@@ -270,7 +320,7 @@ export default function GroupMessages({ language }: { language: Language }) {
 
   async function submitGroup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!address || !publicClient || !modal) return;
+    if (!address || !publicClient || !modal || (modal === 'members' && selected?.legacy)) return;
     setError('');
 
     if (!groupName.trim() || parsedMemberInput.invalid || parsedMemberInput.members.length < 2) {
@@ -305,14 +355,19 @@ export default function GroupMessages({ language }: { language: Language }) {
       setStatus(copy.pending);
     } catch (cause) {
       const value = readableRpcError(cause, copy.failed, copy.rateLimited);
-      setError(value.includes('LOCAL_KEY') || value.includes('NO_LOCAL_KEY') ? copy.unlock : value);
+      setError(
+        value.includes('MEMBER_KEY_REQUIRED') ? copy.memberKeyRequired
+          : value.includes('MEMBER_BLOCKED_OWNER') ? copy.memberBlockedAny
+          : value.includes('LOCAL_KEY') || value.includes('NO_LOCAL_KEY') ? copy.unlock
+            : value,
+      );
       setStatus('');
     }
   }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!address || !selected || !message.trim()) return;
+    if (!address || !selected || selected.legacy || !message.trim()) return;
     setError('');
     try {
       setStatus(copy.preparing);
@@ -346,7 +401,7 @@ export default function GroupMessages({ language }: { language: Language }) {
 
   // BugPoCer 6.2.1: anyone can add a registered account to a group, so members need a way out.
   async function leaveSelectedGroup(blockOwner: boolean) {
-    if (!address || !selected || !publicClient) return;
+    if (!address || !selected || selected.legacy || !publicClient) return;
     if (!window.confirm(blockOwner ? copy.leaveBlockConfirm : copy.leaveConfirm)) return;
     setError('');
     try {
@@ -375,7 +430,7 @@ export default function GroupMessages({ language }: { language: Language }) {
   }
 
   function openMembers() {
-    if (!selected || !address) return;
+    if (!selected || selected.legacy || !address) return;
     setGroupName(selected.name);
     setMemberInput(selected.members.filter((member) => member.toLowerCase() !== address.toLowerCase()).join('\n'));
     setError('');
@@ -427,12 +482,13 @@ export default function GroupMessages({ language }: { language: Language }) {
           <div className="communication-layout mt-5 min-h-[500px]">
             <div className="grid content-start gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2">
               {groups.map((group) => (
-                <button key={group.record.id} type="button" onClick={() => setSelectedId(group.record.id)} className={`chat-card p-3 text-left ${selectedId === group.record.id ? 'is-active' : ''}`}>
+                <button key={group.key} type="button" onClick={() => setSelectedKey(group.key)} className={`chat-card p-3 text-left ${selectedKey === group.key ? 'is-active' : ''}`}>
                   <div className="flex items-start justify-between gap-2">
                     <p className="truncate text-sm font-semibold text-zinc-100">{group.name}</p>
                     <span className="text-[11px] text-zinc-500">E{group.record.currentEpoch.toString()}</span>
                   </div>
-                  <p className="mt-2 text-xs text-zinc-500">{group.members.length} {copy.memberCount} · {short(group.record.id)}</p>
+                  <p className="mt-2 text-xs text-zinc-500">{group.members.length} {group.members.length === 1 ? copy.memberCountOne : copy.memberCount} · {short(group.record.id)}</p>
+                  {group.legacy ? <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 text-[11px] text-amber-200"><Archive size={11} />{copy.legacy}</p> : null}
                 </button>
               ))}
             </div>
@@ -442,9 +498,9 @@ export default function GroupMessages({ language }: { language: Language }) {
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 p-4">
                   <div>
                     <h3 className="font-semibold text-zinc-100">{selected.name}</h3>
-                    <p className="mt-1 text-xs text-zinc-500">{short(selected.record.owner)} · {selected.members.length} {copy.memberCount}</p>
+                    <p className="mt-1 text-xs text-zinc-500">{short(selected.record.owner)} · {selected.members.length} {selected.members.length === 1 ? copy.memberCountOne : copy.memberCount}</p>
                   </div>
-                  {address && selected.record.owner.toLowerCase() === address.toLowerCase() ? (
+                  {selected.legacy ? null : address && selected.record.owner.toLowerCase() === address.toLowerCase() ? (
                     <button type="button" onClick={openMembers} className="btn-ghost h-9 px-3"><Settings2 size={15} />{copy.manage}</button>
                   ) : canLeave ? (
                     <div className="flex flex-wrap gap-2">
@@ -454,7 +510,8 @@ export default function GroupMessages({ language }: { language: Language }) {
                   ) : null}
                 </div>
 
-                {!selected.isMember ? <div className="m-4 helper-warning">{copy.removed}</div> : null}
+                {selected.legacy ? <div className="m-4 helper-warning">{copy.legacyReadOnly}</div> : null}
+                {!selected.legacy && !selected.isMember ? <div className="m-4 helper-warning">{copy.removed}</div> : null}
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {selected.messages.length === 0 ? <Notice>{copy.emptyMessages}</Notice> : selected.messages.map((item) => {
                     const outgoing = address ? item.sender.toLowerCase() === address.toLowerCase() : false;
@@ -469,13 +526,13 @@ export default function GroupMessages({ language }: { language: Language }) {
                   })}
                 </div>
 
-                <form onSubmit={sendMessage} className="border-t border-zinc-800 p-3">
+                {selected.legacy ? null : <form onSubmit={sendMessage} className="border-t border-zinc-800 p-3">
                   <div className="flex gap-2">
                     <textarea value={message} onChange={(event) => setMessage(event.target.value)} disabled={!selected.isMember || walletPending || receipt.isLoading} rows={2} maxLength={2200} placeholder={copy.message} className="input min-h-[52px] resize-none py-3" />
                     <button type="submit" disabled={!message.trim() || !selected.isMember || walletPending || receipt.isLoading} className="btn-primary w-12 shrink-0"><Send size={17} /><span className="sr-only">{copy.send}</span></button>
                   </div>
                   <p className="mt-2 flex items-center gap-1 text-xs text-zinc-500"><KeyRound size={12} />{copy.fee}: {groupMessageFeeLabel}</p>
-                </form>
+                </form>}
               </div>
             ) : <Notice>{copy.select}</Notice>}
           </div>

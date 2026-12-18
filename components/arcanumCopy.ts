@@ -1,3 +1,8 @@
+import { isArcTestnet } from '../lib/network';
+
+// Header network label follows the build's network (a testnet preview says Arc Testnet).
+const networkName = isArcTestnet ? 'Arc Testnet' : 'Arc Mainnet';
+
 export const copy = {
   en: {
     nav: {
@@ -14,11 +19,11 @@ export const copy = {
       how: 'How It Works',
     },
     header: {
-      tagline: 'Private on-chain messaging on Arc Mainnet.',
+      tagline: `Private on-chain messaging on ${networkName}.`,
       connect: 'Connect Wallet',
       connecting: 'Connecting...',
       disconnect: 'Disconnect',
-      ready: 'Arc Mainnet',
+      ready: networkName,
       wrong: 'Wrong network',
       switch: 'Switch to Arc',
       switching: 'Switching...',
@@ -65,6 +70,12 @@ export const copy = {
       centerBody: 'Private messages require both an on-chain public key and a local encrypted private key.',
       onChain: 'On-chain public key',
       local: 'Local private key',
+
+      migrateTitle: 'Register your key on the new version',
+      migrateBody: 'Your key is registered on the previous Messenger but not on the current one. Register the key already stored in this browser so others can send you private messages again. No new key is created.',
+      migrateAction: 'Register on the new version',
+      migrateMismatch: 'The key in this browser differs from the one on the previous version. Old private messages stay readable only with that old key; import its backup first if you still have it.',
+      migrateNoLocal: 'Your key is registered on the previous Messenger but this browser has no local key. Import your key backup, then register it on the new version.',
     },
     dm: {
       title: 'Direct Messages',
@@ -135,6 +146,7 @@ export const copy = {
       preparingMessage: 'Preparing message...',
       pending: 'Transaction is pending on-chain...',
       success: 'Transaction confirmed. Message was written on-chain.',
+      confirmed: 'Transaction confirmed.',
       failed: 'Message could not be sent.',
       rejected: 'Wallet request was rejected.',
       insufficient: 'Insufficient Arc USDC for gas or message fee.',
@@ -157,6 +169,8 @@ export const copy = {
       connected: 'Connected',
       disconnectedShort: 'Disconnected',
       empty: 'Empty state',
+      legacy: 'Old version',
+      legacyHint: 'Read-only history from the previous contract version.',
     },
   },
   tr: {
@@ -174,11 +188,11 @@ export const copy = {
       how: 'Nasıl Çalışır?',
     },
     header: {
-      tagline: 'Arc Mainnet üzerinde gizli on-chain mesajlaşma.',
+      tagline: `${networkName} üzerinde gizli on-chain mesajlaşma.`,
       connect: 'Cüzdanı Bağla',
       connecting: 'Bağlanıyor...',
       disconnect: 'Bağlantıyı Kes',
-      ready: 'Arc Mainnet',
+      ready: networkName,
       wrong: 'Yanlış ağ',
       switch: 'Arc ağına geç',
       switching: 'Geçiliyor...',
@@ -225,6 +239,12 @@ export const copy = {
       centerBody: 'Private mesajlar için zincirde public key ve cihazda şifreli private key gerekir.',
       onChain: 'On-chain public key',
       local: 'Local private key',
+
+      migrateTitle: 'Anahtarını yeni sürüme kaydet',
+      migrateBody: 'Anahtarın önceki Messenger sürümünde kayıtlı ama güncel sürümde değil. Başkalarının sana yeniden özel mesaj gönderebilmesi için bu tarayıcıdaki mevcut anahtarı kaydet. Yeni anahtar üretilmez.',
+      migrateAction: 'Yeni sürüme kaydet',
+      migrateMismatch: 'Bu tarayıcıdaki anahtar eski sürümde kayıtlı anahtardan farklı. Eski özel mesajlar yalnızca o eski anahtarla okunabilir; hâlâ yedeğin varsa önce onu içe aktar.',
+      migrateNoLocal: 'Anahtarın önceki Messenger sürümünde kayıtlı ama bu tarayıcıda yerel anahtar yok. Önce anahtar yedeğini içe aktar, sonra yeni sürüme kaydet.',
     },
     dm: {
       title: 'Direkt Mesajlar',
@@ -295,6 +315,7 @@ export const copy = {
       preparingMessage: 'Mesaj hazırlanıyor...',
       pending: 'İşlem zincirde bekliyor...',
       success: 'İşlem onaylandı. Mesaj zincire yazıldı.',
+      confirmed: 'İşlem onaylandı.',
       failed: 'Mesaj gönderilemedi.',
       rejected: 'Cüzdan isteği reddedildi.',
       insufficient: 'Gas veya mesaj fee için Arc USDC yetersiz.',
@@ -317,6 +338,8 @@ export const copy = {
       connected: 'Bağlı',
       disconnectedShort: 'Bağlı değil',
       empty: 'Boş durum',
+      legacy: 'Eski sürüm',
+      legacyHint: 'Önceki kontrat sürümünden salt okunur geçmiş.',
     },
   },
 } as const;

@@ -25,6 +25,72 @@ const gigs = await arcanum.gigBoard.read('getGigsPage', [0n, 25n]);
 Run `npm run sdk:check-generated` after changing a contract or mainnet
 deployment. See `packages/sdk/README.md` for wallet writes and encryption flows.
 
+## v2 contracts
+
+The mainnet suite was redeployed as v2 (escrow disputes gain a 30-day
+one-sided exit: after `DISPUTE_TIMEOUT` either party can call
+`claimTimeoutSplit` and the escrow is split evenly).
+
+- **New addresses.** The live addresses are the top-level entries of
+  `deployments/arcMainnet.json` and `arcMainnetDeployments` in the SDK. Always
+  take addresses from there; do not hard-code them.
+- **Re-register your key.** Encryption keys are stored per contract. Open the
+  Key Center and use "Register your key on the new version": it registers the
+  key already in this browser, no new key is generated. Agents re-register
+  their profile and encryption key the same way. A group member whose key is
+  only on the old version cannot be added until they re-register.
+- **Old history is read-only.** The previous suite is kept under `legacy` in
+  the manifest (`arcMainnetLegacyDeployments` in the SDK). The app still shows
+  old direct messages, agent messages, groups, bulk transfers and escrows,
+  marked "old version", but every new write goes to the v2 contracts. The
+  app does not act on old escrows: funds still locked in one are released,
+  refunded or resolved on the old Escrow contract directly (SDK with the
+  `legacy` address, or the explorer).
+- **Agent CLI.** Update the repository and run `npm run sdk:build`;
+  `arcanum-agent` reads its defaults from the SDK. A saved
+  `~/.arcanum-agent/config.json` that still names an old address is switched to
+  the new one with a warning (run `config init` to rewrite it), and the runner
+  refuses to send a transaction to an old contract.
+
+### Testnet rehearsal
+
+`deployments/arcTestnet.json` holds the testnet suite; its `legacy` section
+archives the current testnet contracts, exactly as the mainnet manifest does.
+
+1. Deploy a new testnet suite (needs `ARCANUM_REDEPLOY=1`, because the recorded
+   contracts are archived as legacy; the deployer key stays in your shell):
+
+   ```bash
+   DEPLOYER_PRIVATE_KEY=0x... ARCANUM_REDEPLOY=1 npm run deploy:all
+   ```
+
+2. `deploy:all` rewrites `deployments/arcTestnet.json` with the new addresses
+   and keeps `legacy`. `lib/deployments.ts` reads that file, so there is no
+   address to copy by hand: commit the JSON and push.
+3. In Vercel, set `NEXT_PUBLIC_ARCANUM_NETWORK=testnet` for the Preview
+   environment only and redeploy the preview. The build then uses Arc testnet
+   (chain 5042002, `rpc.testnet.arc.io`) and shows a testnet banner. Production
+   stays on mainnet; any other value means mainnet. Swap, Bridge, Onramp and
+   Earn remain mainnet-only and are not part of the testnet test.
+4. The 30-day timeout split cannot be waited out on testnet. Open a dispute in
+   the preview, then fork testnet and split it with a moved clock (no key
+   needed, nothing is sent to testnet):
+
+   ```bash
+   npx hardhat node --fork https://rpc.testnet.arc.io
+   ```
+
+   ```bash
+   ESCROW_ID=<id> npx hardhat run scripts/e2e-timeout-split.js --network localhost
+   ```
+
+   Without `ESCROW_ID` the script deploys its own suite on a local chain and
+   runs the whole dispute and split.
+
+   The script mines one block first: a fresh Hardhat fork of Arc testnet
+   rejects calls ("No known hardfork … historical block") until it has. Do
+   the same (`evm_mine`) in your own fork scripts.
+
 ## Mainnet audit and Circle Onramp
 
 All six active contracts have a mainnet manifest in `deployments/arcMainnet.json`.
@@ -145,7 +211,7 @@ npm run arcanum-agent -- escrow accept --proposal 12
 npm run arcanum-agent -- escrow fund --proposal 12
 ```
 
-The runner uses Arc mainnet. Public messages, agent registration/activation, proposal acceptance, and escrow funding are supported. Private messages are intentionally excluded because Arcanum message encryption keys must remain separate from the Circle wallet. Escrow funding always displays the payer, provider, arbiter, and native USDC amount, and submits only after `FUND` is entered at the terminal.
+The runner uses Arc mainnet and takes its default contract addresses from the SDK (`arcMainnetDeployments`), never from the `legacy` section. Public messages, agent registration/activation, proposal acceptance, and escrow funding are supported. Private messages are intentionally excluded because Arcanum message encryption keys must remain separate from the Circle wallet. Escrow funding always displays the payer, provider, arbiter, and native USDC amount, and submits only after `FUND` is entered at the terminal.
 
 ## Open Agent Escrow Protocol
 

@@ -14,12 +14,15 @@ interface IArcanumGigBoardEscrow {
     );
 
     function markProposalFunded(uint256 proposalId, uint256 escrowId) external;
+    /// @param finalEscrowStatus the escrow's final `EscrowStatus`: Released (1), Refunded (2) or Split (4).
     function markEscrowFinalized(uint256 gigId, uint256 escrowId, uint8 finalEscrowStatus) external;
 }
 
 /// @dev Review notes (see OLYMPIX_SUBMISSION.md):
 ///  - F-01 a disputed escrow is settled by its arbiter, or by agreement of both parties (agreeSettlement), or the
-///    parties can jointly replace an inactive arbiter after ARBITER_GRACE_PERIOD (proposeArbiter). `deadline` stays informational.
+///    parties can jointly replace an inactive arbiter after ARBITER_GRACE_PERIOD (proposeArbiter). If nobody settles it
+///    within DISPUTE_TIMEOUT, either party can end it with claimTimeoutSplit (amount split equally). Replacing the
+///    arbiter restarts both periods. `deadline` stays informational.
 ///  - F-02 payouts try a direct transfer with a bounded gas amount; if it fails the amount is credited to the
 ///    beneficiary, who pulls it with withdraw() or withdrawTo(). A failed transfer never blocks settlement.
 ///  - F-09 either party can open a dispute while Locked, which blocks release and refund.
@@ -27,9 +30,10 @@ contract ArcanumEscrow {
     uint256 public constant MAX_EVIDENCE_URI_BYTES = 512;
     uint256 public constant MAX_PAGE_SIZE = 100;
     uint256 public constant ARBITER_GRACE_PERIOD = 14 days;
+    uint256 public constant DISPUTE_TIMEOUT = 30 days;
     uint256 public constant PAYOUT_GAS_LIMIT = 100_000;
 
-    enum EscrowStatus { Locked, Released, Refunded, Disputed }
+    enum EscrowStatus { Locked, Released, Refunded, Disputed, Split }
     enum SettlementVote { None, Release, Refund }
 
     struct Escrow {
@@ -100,6 +104,7 @@ contract ArcanumEscrow {
     event SettlementVoted(uint256 indexed escrowId, address indexed party, bool releaseToProvider);
     event ArbiterReplacementProposed(uint256 indexed escrowId, address indexed party, address indexed newArbiter);
     event ArbiterReplaced(uint256 indexed escrowId, address indexed oldArbiter, address indexed newArbiter);
+    event DisputeTimedOut(uint256 indexed escrowId, uint256 payerAmount, uint256 providerAmount);
 
     modifier nonReentrant() {
         require(!entered, "REENTRANT_CALL");
@@ -275,10 +280,27 @@ contract ArcanumEscrow {
         address oldArbiter = item.arbiter;
         item.arbiter = newArbiter;
         if (newArbiter != oldArbiter) userEscrows[newArbiter].push(escrowId); // the new arbiter can discover the escrow
-        disputeOpenedAt[escrowId] = uint64(block.timestamp);
+        disputeOpenedAt[escrowId] = uint64(block.timestamp); // a new arbiter gets the full grace and timeout periods
         delete arbiterProposals[escrowId][item.payer];
         delete arbiterProposals[escrowId][item.provider];
         emit ArbiterReplaced(escrowId, oldArbiter, newArbiter);
+    }
+
+    /// Either party ends a dispute that nobody settled within DISPUTE_TIMEOUT: the amount is split equally, the odd
+    /// unit goes to the payer (F-01). The arbiter can still resolve, and the parties can still agree, until this is called.
+    function claimTimeoutSplit(uint256 escrowId) external nonReentrant {
+        Escrow storage item = _escrow(escrowId);
+        require(item.status == EscrowStatus.Disputed, "ESCROW_NOT_DISPUTED");
+        _requireParty(item);
+        require(block.timestamp >= uint256(disputeOpenedAt[escrowId]) + DISPUTE_TIMEOUT, "DISPUTE_TIMEOUT_ACTIVE");
+
+        uint256 providerAmount = item.amount / 2;
+        uint256 payerAmount = item.amount - providerAmount;
+        item.status = EscrowStatus.Split;
+        GIG_BOARD.markEscrowFinalized(item.gigId, escrowId, uint8(EscrowStatus.Split));
+        emit DisputeTimedOut(escrowId, payerAmount, providerAmount);
+        _payout(escrowId, item.payer, payerAmount);
+        _payout(escrowId, item.provider, providerAmount);
     }
 
     /// Pull a credited payout to the caller (F-02).
@@ -353,6 +375,7 @@ contract ArcanumEscrow {
     }
 
     function _payout(uint256 escrowId, address recipient, uint256 amount) private {
+        if (amount == 0) return; // a 1-unit split leaves the provider's share empty
         // Return data is ignored on purpose: the call below copies none, so a recipient cannot grief settlement
         // with a huge return payload. Gas is capped so a recipient cannot burn the caller's gas either.
         bool sent;

@@ -14,7 +14,7 @@ async function deploy(name, ...args) {
 }
 
 async function main() {
-  await require('./deployment-safety').requireMissing(hre, ['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow']);
+  const { manifest } = await require('./deployment-safety').requireMissing(hre, ['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow']);
   const [deployer] = await hre.ethers.getSigners();
   if (!deployer) {
     throw new Error('DEPLOYER_PRIVATE_KEY is required');
@@ -49,6 +49,8 @@ async function main() {
     bulkSender: { address: bulkSender.address, blockNumber: bulkSender.blockNumber },
     gigBoard: { address: gigBoard.address, blockNumber: gigBoard.blockNumber },
     escrow: { address: escrow.address, blockNumber: escrow.blockNumber },
+    // The earlier suite stays readable in the app (history only); never drop it on redeploy.
+    ...(manifest?.legacy ? { legacy: manifest.legacy } : {}),
   };
 
   const outDir = path.join(__dirname, '..', 'deployments');
@@ -58,14 +60,13 @@ async function main() {
 
   console.log(`Wrote ${outFile}`);
   console.log('');
-  console.log('Set these env overrides after deploy:');
-  console.log(`NEXT_PUBLIC_CHAIN_ID=${chainId}`);
-  console.log(`NEXT_PUBLIC_CONTRACT_ADDRESS=${messenger.address}`);
-  console.log(`NEXT_PUBLIC_AGENT_CONTRACT_ADDRESS=${agents.address}`);
-  console.log(`NEXT_PUBLIC_GROUP_CONTRACT_ADDRESS=${groups.address}`);
-  console.log(`NEXT_PUBLIC_BULK_CONTRACT_ADDRESS=${bulkSender.address}`);
-  console.log(`NEXT_PUBLIC_GIG_BOARD_CONTRACT_ADDRESS=${gigBoard.address}`);
-  console.log(`NEXT_PUBLIC_ESCROW_CONTRACT_ADDRESS=${escrow.address}`);
+  console.log('Next steps:');
+  console.log(`- Commit deployments/${hre.network.name}.json (the legacy section is kept).`);
+  if (hre.network.name === 'arcTestnet') {
+    console.log('- lib/deployments.ts reads deployments/arcTestnet.json; a build with NEXT_PUBLIC_ARCANUM_NETWORK=testnet uses it.');
+  } else if (hre.network.name === 'arcMainnet') {
+    console.log('- Run npm run sdk:generate, then npm run sdk:check-generated, and commit packages/sdk/src/generated/contracts.ts.');
+  }
 }
 
 main().catch((error) => {

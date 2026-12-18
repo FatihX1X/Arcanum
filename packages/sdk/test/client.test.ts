@@ -25,7 +25,7 @@ function clients(chainId = 5042) {
 describe('createArcanumSdk', () => {
   it('exposes all six mainnet contract descriptors', () => {
     expect(Object.keys(arcanumContracts)).toEqual(['messenger', 'agents', 'groups', 'bulkSender', 'gigBoard', 'escrow']);
-    expect(arcanumContracts.messenger.address).toBe('0xC0043A981650ed85ae89f1c2f60E826D39aC365e');
+    expect(arcanumContracts.messenger.address).toBe('0xD1B9D190fC8F86c94E35B7a02Bf8E9d048832Cea');
   });
 
   it('rejects reads on a non-mainnet client before touching the contract', async () => {

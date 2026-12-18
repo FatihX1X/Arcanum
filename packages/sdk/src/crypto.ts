@@ -453,6 +453,24 @@ export function hasStoredEncryptionKey(address: string) {
   return Boolean(keyStorage().getItem(storageKey(address)));
 }
 
+/**
+ * Public key of the encrypted local key pair stored for `address`, read without the passphrase (the
+ * public key is kept in clear next to the encrypted private key). Lets a client re-register the same
+ * key on a new contract without generating a new one. Returns null when there is no usable local key.
+ */
+export function storedEncryptionPublicKey(address: string): string | null {
+  const existing = keyStorage().getItem(storageKey(address));
+  if (!existing) return null;
+  try {
+    const parsed = JSON.parse(existing) as unknown;
+    if (!isEncryptedLocalKey(parsed)) return null;
+    if (parsed.address !== normalizeAddress(address)) return null;
+    return typeof parsed.publicKey === 'string' && parsed.publicKey ? parsed.publicKey : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isEncryptionKeyUnlocked(address: string) {
   return sessionKeys.has(storageKey(address));
 }
