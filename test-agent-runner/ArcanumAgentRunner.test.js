@@ -70,7 +70,7 @@ test('never treats a live address as legacy and upgrades saved legacy addresses'
   for (const field of ['agentsAddress', 'gigBoardAddress', 'escrowAddress']) assert.equal(isLegacyAddress(DEFAULTS[field]), false);
   const unchanged = upgradeLegacyConfig({ ...DEFAULTS });
   assert.deepEqual(unchanged.upgraded, []);
-  const [legacyAddress, key] = [...LEGACY_ADDRESSES.entries()][0] || [];
+  const [legacyAddress, key] = [...LEGACY_ADDRESSES.entries()].find(([, name]) => ['agents', 'gigBoard', 'escrow'].includes(name)) || [];
   if (!legacyAddress) return; // nothing archived yet: the manifest's live suite is still the only one
   const field = `${key}Address`;
   const { config, upgraded } = upgradeLegacyConfig({ ...DEFAULTS, [field]: legacyAddress });
